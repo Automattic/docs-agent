@@ -85,6 +85,10 @@ env:
         description: Agent run time budget in milliseconds.
         type: number
         default: 1800000
+      product_site:
+        description: 'Optional JSON read-only product site {blueprint, plugins, start_url, login_role}, forwarded unchanged to WP Codebox. When set, the agent can call product_page_view to check real screens. Empty leaves behavior unchanged.'
+        type: string
+        default: ""
     secrets:
       OPENAI_API_KEY:
         description: Optional OpenAI credential used for live Docs Agent runs.
@@ -395,10 +399,10 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
-    uses: Automattic/wp-codebox/.github/workflows/run-agent-task.yml@9fce8a758b44109b86da22db68a1b6c801bdd6bb
+    uses: Automattic/wp-codebox/.github/workflows/run-agent-task.yml@470b3743deb3132965f1008cb18f63e8c90d5286
     with:
-      wp_codebox_release_ref: v0.34.0
-      wp_codebox_workflow_ref: 9fce8a758b44109b86da22db68a1b6c801bdd6bb
+      wp_codebox_release_ref: v0.37.0
+      wp_codebox_workflow_ref: 470b3743deb3132965f1008cb18f63e8c90d5286
       external_package_source: ${{ needs.prepare.outputs.external_package_source }}
       runtime_sources: ${{ needs.prepare.outputs.runtime_sources }}
       workload_id: docs-agent-${{ inputs.audience }}-${{ inputs.run_kind }}
@@ -423,6 +427,7 @@ jobs:
       dry_run: ${{ inputs.dry_run }}
       max_turns: ${{ inputs.max_turns }}
       time_budget_ms: ${{ inputs.time_budget_ms }}
+      product_site: ${{ inputs.product_site }}
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       ACCESS_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
