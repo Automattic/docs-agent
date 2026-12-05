@@ -145,8 +145,14 @@ $recent_records = array();
 foreach ( $recent_fixture['api_pages'] as $api_page ) {
 	$recent_records = array_merge( $recent_records, $run_jq( $record_filter, $api_page ) );
 }
-$merged_records = $run_jq( $merge_filter, $recent_records, array( 'since' => $recent_fixture['since'], 'cap' => '40' ) );
-$assert( $recent_fixture['expected_records'] === $merged_records, 'Recent source changes must union by SHA, drop the docs boundary commit, and sort newest first.' );
+$merged_brief   = $run_jq( $merge_filter, $recent_records, array( 'since' => $recent_fixture['since'], 'cap' => '40' ) );
+$merged_records = $merged_brief['changes'];
+$assert( $recent_fixture['expected_records'] === $merged_records, 'Recent source changes must union by SHA, drop the docs boundary commit, keep user-facing commits (feat, fix, perf, non-conventional), and sort newest first.' );
+$assert( $recent_fixture['expected_filtered'] === $merged_brief['filtered'], 'Recent source changes must count the dropped non-user-facing conventional commits.' );
+$kept_subjects = array_column( $merged_records, 'subject' );
+foreach ( array( 'release(events): v1.2.3', 'chore: bump dependencies', 'test(link-pages): cover tab order', 'refactor!: split venue service', 'ci(workflows): pin actions', 'style: format templates', 'build(deps): update lockfile', 'docs(readme): fix typo' ) as $dropped_subject ) {
+	$assert( ! in_array( $dropped_subject, $kept_subjects, true ), "Non-user-facing commit '{$dropped_subject}' must be dropped from the brief." );
+}
 $docs_basis_args = array( 'basis' => 'docs_last_changed', 'since' => $recent_fixture['since'] );
 $assert( $recent_fixture['expected_prompt'] === $run_jq( $render_filter, $merged_records, $docs_basis_args ), 'Recent source changes must render as a dated, short-SHA commit list.' );
 $assert( $recent_fixture['expected_empty_prompt'] === $run_jq( $render_filter, array(), $docs_basis_args ), 'An empty recent source changes list must render the no-changes sentence.' );
@@ -158,13 +164,20 @@ $many_records = array();
 for ( $index = 0; $index < 45; $index++ ) {
 	$many_records[] = array( 'sha' => sprintf( '%040x', $index + 1 ), 'date' => sprintf( '2026-12-01T00:%02d:00Z', $index ), 'subject' => "change {$index}" );
 }
-$capped_records = $run_jq( $merge_filter, $many_records, array( 'since' => '', 'cap' => '40' ) );
+$capped_records = $run_jq( $merge_filter, $many_records, array( 'since' => '', 'cap' => '40' ) )['changes'];
 $assert( 40 === count( $capped_records ) && 'change 44' === $capped_records[0]['subject'], 'Recent source changes must be capped at the newest 40 commits.' );
 for ( $index = 45; $index < 95; $index++ ) {
 	$many_records[] = array( 'sha' => sprintf( '%040x', $index + 1 ), 'date' => sprintf( '2026-12-01T%02d:%02d:00Z', intdiv( $index, 60 ), $index % 60 ), 'subject' => "change {$index}" );
 }
-$backfill_records = $run_jq( $merge_filter, $many_records, array( 'since' => '', 'cap' => '80' ) );
+$backfill_records = $run_jq( $merge_filter, $many_records, array( 'since' => '', 'cap' => '80' ) )['changes'];
 $assert( 80 === count( $backfill_records ) && 'change 94' === $backfill_records[0]['subject'], 'A recent_changes_since backfill must be capped at the newest 80 commits.' );
+// The cap counts only kept commits (docs-agent#204): noise newer than every kept commit must not crowd them out.
+$noisy_records = $many_records;
+for ( $index = 0; $index < 50; $index++ ) {
+	$noisy_records[] = array( 'sha' => sprintf( 'f%039x', $index + 1 ), 'date' => sprintf( '2026-12-02T00:%02d:00Z', $index ), 'subject' => "release(events): v1.{$index}.0" );
+}
+$noisy_brief = $run_jq( $merge_filter, $noisy_records, array( 'since' => '', 'cap' => '80' ) );
+$assert( 80 === count( $noisy_brief['changes'] ) && 'change 94' === $noisy_brief['changes'][0]['subject'] && 50 === $noisy_brief['filtered'], 'The cap must apply after filtering so it counts only kept commits.' );
 
 /*
  * Backfill window (docs-agent#202): recent_changes_since accepts an ISO 8601
@@ -205,22 +218,26 @@ $assert( str_contains( $maintain_docs_workflow, 'RECENT_SOURCE_CHANGES_TOKEN: ${
 $assert( str_contains( $maintain_docs_workflow, 'if [ "$RUN_KIND" = maintenance ]; then' ), 'The recent source changes brief must run only for maintenance.' );
 $assert( str_contains( $maintain_docs_workflow, "::warning::Could not build the recent source changes brief" ) && str_contains( $maintain_docs_workflow, 'recent_source_changes=null' ), 'An API failure must warn and continue without the brief.' );
 $assert( str_contains( $maintain_docs_workflow, 'completion_prompt="$completion_prompt"$\'\n\n\'"$recent_changes_prompt"' ), 'The recent source changes section must follow the completion prompt.' );
-$recipe_recent_fragment = 'successRequiresPr:$successRequiresPr} + (if $recentSourceChanges == null then {} else {recentSourceChanges:$recentSourceChanges,recentSourceChangesSince:$recentSourceChangesSince} end)';
+$recipe_recent_fragment = 'successRequiresPr:$successRequiresPr} + (if $recentSourceChanges == null then {} else {recentSourceChanges:$recentSourceChanges,recentSourceChangesSince:$recentSourceChangesSince,recentSourceChangesFiltered:$recentSourceChangesFiltered} end)';
 $assert( str_contains( $maintain_docs_workflow, $recipe_recent_fragment ), 'The recipe must record runner.recentSourceChanges.' );
 $assert( str_contains( $maintain_docs_workflow, '--argjson recentSourceChanges "$recent_source_changes"' ), 'The recipe builder must receive the recent source changes list.' );
 $assert( str_contains( $maintain_docs_workflow, '--argjson recentSourceChangesSince "$recent_source_changes_since"' ), 'The recipe builder must receive the recent source changes window.' );
-$recent_recipe_filter = '($recent | fromjson) as $recentSourceChanges | ($recentSince | fromjson) as $recentSourceChangesSince | false as $successRequiresPr | {' . $recipe_recent_fragment;
+$assert( str_contains( $maintain_docs_workflow, '--argjson recentSourceChangesFiltered "$recent_source_changes_filtered"' ), 'The recipe builder must receive the filtered commit count.' );
+$assert( str_contains( $maintain_docs_workflow, "non-user-facing commit(s) filtered" ) && str_contains( $maintain_docs_workflow, '"$recent_source_changes_filtered"' ), 'The prepare log line must include the filtered commit count.' );
+$recent_recipe_filter = '($recent | fromjson) as $recentSourceChanges | ($recentSince | fromjson) as $recentSourceChangesSince | ($recentFiltered | fromjson) as $recentSourceChangesFiltered | false as $successRequiresPr | {' . $recipe_recent_fragment;
 $input_since   = array( 'date' => '2026-11-05T12:00:00Z', 'basis' => 'input' );
-$recipe_runner = $run_jq( $recent_recipe_filter, null, array( 'recent' => json_encode( $merged_records ), 'recentSince' => json_encode( $input_since ) ) );
+$recipe_runner = $run_jq( $recent_recipe_filter, null, array( 'recent' => json_encode( $merged_records ), 'recentSince' => json_encode( $input_since ), 'recentFiltered' => '8' ) );
 $assert( $merged_records === ( $recipe_runner['recentSourceChanges'] ?? null ), 'runner.recentSourceChanges must carry sha, date, and subject records.' );
 $assert( $input_since === ( $recipe_runner['recentSourceChangesSince'] ?? null ), 'runner.recentSourceChangesSince must record the window date and basis.' );
-$no_brief_runner = $run_jq( $recent_recipe_filter, null, array( 'recent' => 'null', 'recentSince' => 'null' ) );
-$assert( ! array_key_exists( 'recentSourceChanges', $no_brief_runner ) && ! array_key_exists( 'recentSourceChangesSince', $no_brief_runner ), 'Runs without a brief must omit runner.recentSourceChanges and runner.recentSourceChangesSince.' );
+$assert( 8 === ( $recipe_runner['recentSourceChangesFiltered'] ?? null ), 'runner.recentSourceChangesFiltered must record the number of dropped commits.' );
+$no_brief_runner = $run_jq( $recent_recipe_filter, null, array( 'recent' => 'null', 'recentSince' => 'null', 'recentFiltered' => 'null' ) );
+$assert( ! array_key_exists( 'recentSourceChanges', $no_brief_runner ) && ! array_key_exists( 'recentSourceChangesSince', $no_brief_runner ) && ! array_key_exists( 'recentSourceChangesFiltered', $no_brief_runner ), 'Runs without a brief must omit runner.recentSourceChanges, runner.recentSourceChangesSince, and runner.recentSourceChangesFiltered.' );
 $example_recent = $example['runner']['recentSourceChanges'] ?? null;
 $assert( is_array( $example_recent ) && array() !== $example_recent, 'The maintenance recipe example must show runner.recentSourceChanges.' );
 foreach ( $example_recent as $example_change ) {
 	$assert( array( 'sha', 'date', 'subject' ) === array_keys( $example_change ), 'runner.recentSourceChanges entries must contain exactly sha, date, and subject.' );
 }
+$assert( is_int( $example['runner']['recentSourceChangesFiltered'] ?? null ), 'The maintenance recipe example must show runner.recentSourceChangesFiltered.' );
 $example_since = $example['runner']['recentSourceChangesSince'] ?? null;
 $assert( is_array( $example_since ) && array( 'date', 'basis' ) === array_keys( $example_since ) && in_array( $example_since['basis'], array( 'docs_last_changed', 'fallback_30_days', 'input' ), true ), 'The maintenance recipe example must show runner.recentSourceChangesSince with date and basis.' );
 $assert( str_contains( (string) file_get_contents( $root . '/README.md' ), '| `recent_changes_since` | empty |' ), 'README inputs table must document recent_changes_since.' );
