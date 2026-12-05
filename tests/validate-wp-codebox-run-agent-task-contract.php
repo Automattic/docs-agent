@@ -113,7 +113,7 @@ $assert( $producer_candidate_revision === $producer_revision, 'Checked-out WP Co
 $assert( $release_revision === $producer_candidate_revision, 'Docs Agent must run the reusable workflow and helpers from the exact commit the WP Codebox release tag resolves to.' );
 
 $workflow = (string) file_get_contents( $root . '/.github/workflows/maintain-docs.yml' );
-$assert( preg_match( '/^\s*uses: Automattic\/wp-codebox\/\.github\/workflows\/run-agent-task\.yml@' . preg_quote( $producer_candidate_revision, '/' ) . '$/m', $workflow ) === 1, 'Docs Agent must call the immutable WP Codebox producer candidate.' );
+$assert( preg_match( '/^\s*uses: Automattic\/wp-codebox\/\.github\/workflows\/run-agent-task\.yml@' . preg_quote( $producer_candidate_revision, '/' ) . ' # v\d+\.\d+\.\d+$/m', $workflow ) === 1, 'Docs Agent must call the immutable WP Codebox producer candidate.' );
 $validation_workflow = (string) file_get_contents( $root . '/.github/workflows/validate.yml' );
 $assert( str_contains( $validation_workflow, 'repository: Automattic/wp-codebox' ) && str_contains( $validation_workflow, 'ref: ' . $producer_candidate_revision ), 'CI must validate against the same immutable WP Codebox producer candidate.' );
 $workflow_readme = (string) file_get_contents( $root . '/.github/workflows/README.md' );
@@ -402,10 +402,18 @@ $assert( '${{ needs.prepare.outputs.success_requires_pr == \'true\' }}' === ( $c
 $assert( array( 'job' => 'prepare', 'output' => 'success_requires_pr' ) === ( $caller_outputs['success_requires_pr'] ?? null ), 'Docs Agent must expose the selected publication policy to consumers.' );
 $assert( str_contains( $workflow, 'successRequiresPr:$successRequiresPr' ), 'Docs Agent recipe must retain the selected publication policy.' );
 $assert( str_contains( $workflow, '--arg validationDependencies "$INPUT_VALIDATION_DEPENDENCIES"' ), 'Docs Agent recipe must retain caller-owned validation dependencies.' );
-$runner_workspace_expression = '{enabled:true,repo:$repo,clone_url:("https://github.com/" + $repo + ".git"),branch:$branch,base:$baseRef,from:("origin/" + $baseRef),title:$title,commit_message:$title,body:$body}';
+$runner_workspace_expression = '{enabled:true,repo:$repo,clone_url:($serverUrl + "/" + $repo + ".git"),branch:$branch,base:$baseRef,from:("origin/" + $baseRef),title:$title,commit_message:$title,body:$body}';
 $assert( str_contains( $workflow, "'" . $runner_workspace_expression . "'" ), 'Docs Agent runner workspace publication must forward base_ref as base, preserve origin-qualified from, pass docs_branch as the exact branch, and set the PR title, commit message, and body.' );
 $assert( ! str_contains( $workflow, 'branch_prefix:$branch' ), 'Docs Agent must not pass docs_branch as a branch prefix; WP Codebox appended the workload id to it (wp-codebox#2591).' );
-$runner_workspace_json = shell_exec( "jq -cn --arg repo 'Automattic/example' --arg branch 'docs-agent/docs-upkeep' --arg baseRef 'trunk' --arg title 'docs(example): user docs maintenance' --arg body 'Body' " . escapeshellarg( $runner_workspace_expression ) );
+$assert( str_contains( $workflow, '--arg serverUrl "$GITHUB_SERVER_URL"' ) && str_contains( $workflow, 'GITHUB_SERVER_URL: ${{ github.server_url }}' ), 'Docs Agent must derive the publication clone_url host from github.server_url.' );
+$assert( ! str_contains( $workflow, 'clone_url:("https://github.com/' ), 'Docs Agent must not hard-code github.com in the publication clone_url.' );
+$build_runner_workspace = static function ( string $server_url ) use ( $runner_workspace_expression ): ?array {
+	$json = shell_exec( 'jq -cn --arg serverUrl ' . escapeshellarg( $server_url ) . " --arg repo 'Automattic/example' --arg branch 'docs-agent/docs-upkeep' --arg baseRef 'trunk' --arg title 'docs(example): user docs maintenance' --arg body 'Body' " . escapeshellarg( $runner_workspace_expression ) );
+	$value = json_decode( (string) $json, true );
+	return is_array( $value ) ? $value : null;
+};
+$assert( 'https://ghes.example.com/Automattic/example.git' === ( $build_runner_workspace( 'https://ghes.example.com' )['clone_url'] ?? null ), 'Docs Agent must build the GHES clone_url from the GHES server URL.' );
+$runner_workspace_json = shell_exec( "jq -cn --arg serverUrl 'https://github.com' --arg repo 'Automattic/example' --arg branch 'docs-agent/docs-upkeep' --arg baseRef 'trunk' --arg title 'docs(example): user docs maintenance' --arg body 'Body' " . escapeshellarg( $runner_workspace_expression ) );
 $runner_workspace      = json_decode( (string) $runner_workspace_json, true );
 $assert( array(
 	'enabled'        => true,
@@ -442,6 +450,45 @@ $assert( false !== $recipe_start && false !== $recipe_end, 'Docs Agent must buil
 $recipe_builder = substr( $workflow, $recipe_start, $recipe_end - $recipe_start );
 foreach ( array( 'OPENAI_API_KEY', 'ACCESS_TOKEN', 'EXTERNAL_PACKAGE_SOURCE_POLICY', 'github.token', 'secrets.' ) as $secret_fragment ) {
 	$assert( ! str_contains( $recipe_builder, $secret_fragment ), "Docs Agent recipe must not serialize {$secret_fragment}." );
+}
+
+// GitHub Enterprise Server support (docs-agent#207).
+$assert( 1 === preg_match( '/^      runner_labels:\n        description: [^\n]+\n        type: string\n        default: \'\["ubuntu-latest"\]\'$/m', $workflow ), 'Docs Agent must expose runner_labels as a JSON array string defaulting to ["ubuntu-latest"].' );
+$assert( 1 === preg_match( '/^      egress_allowlist:\n        description: Comma-separated outbound host allowlist for runners that enforce deny-by-default egress\.[^\n]*\n        type: string\n        default: ""$/m', $workflow ), 'Docs Agent must expose egress_allowlist as an optional comma-separated host allowlist defaulting to empty.' );
+$assert( json_decode( '["ubuntu-latest"]', true ) === array( 'ubuntu-latest' ), 'The runner_labels default must decode to the previous ubuntu-latest runner.' );
+preg_match_all( '/^    runs-on: ([^\n]+)$/m', $workflow, $runs_on_matches );
+$assert( array() !== $runs_on_matches[1], 'Docs Agent must declare runs-on for its runner jobs.' );
+foreach ( $runs_on_matches[1] as $runs_on ) {
+	$assert( '${{ fromJSON(inputs.runner_labels) }}' === trim( $runs_on ), 'Every Docs Agent runner job must take runs-on from runner_labels.' );
+}
+$assert( ! str_contains( $workflow, 'runs-on: ubuntu-latest' ), 'Docs Agent must not hard-code ubuntu-latest runners.' );
+$assert( 1 === preg_match( '/^    runs-on: \$\{\{ fromJSON\(inputs\.runner_labels\) \}\}\n    env:\n(?:      #[^\n]*\n)*      SECEX_EGRESS_RULES: \$\{\{ inputs\.egress_allowlist \}\}$/m', $workflow ), 'Docs Agent must export egress_allowlist as job env SECEX_EGRESS_RULES.' );
+$assert( str_contains( $workflow, 'GITHUB_API_URL_VALUE: ${{ github.api_url }}' ) && str_contains( $workflow, '"$GITHUB_API_URL_VALUE/repos/$GITHUB_REPOSITORY_NAME/commits"' ), 'The recent source changes brief must read the API host from github.api_url.' );
+$assert( ! str_contains( $workflow, 'api.github.com' ), 'Docs Agent must not fall back to https://api.github.com.' );
+$assert( str_contains( $workflow, '--arg runUrl "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY_NAME/actions/runs/$GITHUB_RUN_ID_VALUE"' ), 'The PR body workflow-run link must use github.server_url.' );
+$attribution_free_workflow = str_replace( '[Docs Agent](https://github.com/Automattic/docs-agent)', '', $workflow );
+$assert( 0 === preg_match( '#https://github\.com/(?!Automattic/docs-agent\b)#', $attribution_free_workflow ), 'Docs Agent must take every target GitHub web URL from github.server_url; only the public attribution link may name github.com.' );
+foreach ( glob( $root . '/.github/workflows/*.yml' ) as $workflow_file ) {
+	preg_match_all( '/^\s*(?:- )?uses: ([^\s]+)(.*)$/m', (string) file_get_contents( $workflow_file ), $uses_matches, PREG_SET_ORDER );
+	foreach ( $uses_matches as $uses_match ) {
+		$assert( 1 === preg_match( '/@[0-9a-f]{40}$/', $uses_match[1] ), basename( $workflow_file ) . " must pin {$uses_match[1]} to a full commit SHA." );
+		$assert( 1 === preg_match( '/^ # v\d+(?:\.\d+)*\S*$/', $uses_match[2] ), basename( $workflow_file ) . " must annotate {$uses_match[1]} with a version comment." );
+	}
+}
+// Forward runner_labels/egress_allowlist once the pinned WP Codebox producer declares them;
+// until then forwarding an undeclared input would make the reusable-workflow call invalid.
+foreach ( array( 'runner_labels', 'egress_allowlist' ) as $ghes_input ) {
+	if ( isset( $contract['inputs'][ $ghes_input ] ) ) {
+		$assert( '${{ inputs.' . $ghes_input . ' }}' === ( $caller_inputs[ $ghes_input ] ?? null ), "Docs Agent must forward {$ghes_input} to WP Codebox now that the producer declares it." );
+	} else {
+		$assert( ! isset( $caller_inputs[ $ghes_input ] ), "Docs Agent must not forward {$ghes_input} before the pinned WP Codebox producer declares it." );
+		$assert( str_contains( $workflow, '#   ' . $ghes_input . ': ${{ inputs.' . $ghes_input . ' }}' ), "Docs Agent must mark the pending {$ghes_input} forwarding as a follow-up." );
+	}
+}
+$readme = (string) file_get_contents( $root . '/README.md' );
+$assert( str_contains( $readme, '## GitHub Enterprise Server' ), 'README must document GitHub Enterprise Server callers.' );
+foreach ( array( '| `runner_labels` | `["ubuntu-latest"]` |', '| `egress_allowlist` | empty |', 'github.com', 'api.github.com', 'codeload.github.com', 'objects.githubusercontent.com', 'registry.npmjs.org', 'downloads.wordpress.org', 'playground.wordpress.net', 'Automattic/wp-codebox' ) as $readme_text ) {
+	$assert( str_contains( $readme, $readme_text ), "README GitHub Enterprise Server guidance must mention {$readme_text}." );
 }
 
 fwrite( STDOUT, "Docs Agent WP Codebox contract validation passed.\n" );

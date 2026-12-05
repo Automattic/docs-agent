@@ -1,6 +1,8 @@
 # Docs Agent Workflows
 
-`maintain-docs.yml` is the consumer-facing reusable workflow for scheduled upkeep. Consumer repositories pass product-level inputs such as `audience`, `require_pr`, `base_ref`, `docs_branch`, `docs_scope`, `writable_paths`, `context_repositories`, `bootstrap_contract`, `source_delta`, `validation_dependencies`, `verification_commands`, `drift_checks`, `prompt`, `recent_changes_since`, `run_agent`, `dry_run`, `max_turns`, and `time_budget_ms`.
+`maintain-docs.yml` is the consumer-facing reusable workflow for scheduled upkeep. Consumer repositories pass product-level inputs such as `audience`, `require_pr`, `base_ref`, `docs_branch`, `docs_scope`, `writable_paths`, `context_repositories`, `bootstrap_contract`, `source_delta`, `validation_dependencies`, `verification_commands`, `drift_checks`, `prompt`, `recent_changes_since`, `run_agent`, `dry_run`, `max_turns`, `time_budget_ms`, `runner_labels`, and `egress_allowlist`.
+
+`runner_labels` (JSON array string, default `["ubuntu-latest"]`) sets `runs-on` for every Docs Agent job, and a non-empty `egress_allowlist` is exported as job env `SECEX_EGRESS_RULES` for runners that enforce deny-by-default egress. Both will be forwarded to WP Codebox `run-agent-task.yml` once the pinned WP Codebox release declares them; the current pin rejects undeclared inputs, so forwarding is a marked follow-up in `maintain-docs.yml`. Target-repository URLs come from `github.server_url` and `github.api_url`, never a hard-coded github.com host. See the root README's GitHub Enterprise Server section.
 
 The consumer workflow supports separate lanes for technical docs, user docs, and live skills maintenance. Use `audience: skills` with skills/package writable paths instead of broad docs paths.
 
