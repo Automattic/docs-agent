@@ -172,6 +172,10 @@ For `changes`, `changed_paths` exactly equals the Git diff and every path must b
 
 For every maintenance outcome, `source_delta` must be non-empty and caller-bounded: each item has a unique ID and non-empty source refs, and those records are copied canonically into the report. Caller-known drift marked `requires_documentation_change: true` requires an actual Markdown or MDX diff. Bootstrap uses `inventory` with its required positive bootstrap contract and deterministic substantive filesystem checks. Model final prose is never parsed or used for completion.
 
+### Recent Source Changes
+
+Maintenance runs also tell the agent what shipped ([docs-agent#200](https://github.com/Automattic/docs-agent/issues/200)). The `prepare` job finds the newest commit on `base_ref` that touched a writable path (globs such as `/**` are stripped to the directory), or uses the last 30 days if there is none. It then lists the commits on `base_ref` since that date for each `source_delta` source ref, unions them by SHA, and keeps the newest 40. The list is appended to the prompt after the completion contract as dated short-SHA subjects, or as "No source changes since these docs last changed." when it is empty, and is recorded in the recipe as `runner.recentSourceChanges` (`sha`, `date`, `subject`). The job uses `github.token`, so read-only `contents` access is enough. If the GitHub API call fails, the job logs a warning and the run continues without the section or the recipe field. Bootstrap runs are unchanged.
+
 The validator writes canonical report bytes under the excluded `.codebox` artifact root, so honest no-change runs remain clean and do not trigger publication. The command artifact declaration lets WP Codebox expose those deterministic bytes to reviewers; a runtime declaration or private transcript alone never satisfies semantic completion.
 
 ## Pull Request Behavior

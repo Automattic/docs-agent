@@ -105,6 +105,73 @@ foreach ( array( 'PUBLISH_APP_ID', 'PUBLISH_APP_PRIVATE_KEY' ) as $app_secret ) 
 $assert( str_contains( $maintain_docs_workflow, 'EXTERNAL_PACKAGE_SOURCE_POLICY: ${{ secrets.EXTERNAL_PACKAGE_SOURCE_POLICY }}' ), 'maintain-docs.yml must explicitly forward the external package source policy.' );
 $assert( str_contains( $maintain_docs_workflow, 'runtime_sources: ${{ needs.prepare.outputs.runtime_sources }}' ), 'maintain-docs.yml must pass its complete native runtime closure to WP Codebox.' );
 
+/*
+ * Recent source changes brief (docs-agent#200). Maintenance prompts carry the
+ * source commits since the writable docs last changed, bounded to 40, and the
+ * recipe records them as runner.recentSourceChanges. The jq filters are read
+ * from the workflow and run against a fixture so the rendering stays tested.
+ */
+$workflow_filter = static function ( string $name ) use ( $maintain_docs_workflow, $assert ): string {
+	$assert( 1 === preg_match( '/^ +' . preg_quote( $name, '/' ) . "='([^']*)'$/m", $maintain_docs_workflow, $match ), "maintain-docs.yml must define the {$name} jq filter." );
+	return $match[1];
+};
+$run_jq = static function ( string $filter, $input, array $args = array() ) use ( $assert ) {
+	$command = 'jq -c';
+	foreach ( $args as $arg_name => $arg_value ) {
+		$command .= ' --arg ' . escapeshellarg( (string) $arg_name ) . ' ' . escapeshellarg( (string) $arg_value );
+	}
+	$process = proc_open( $command . ' ' . escapeshellarg( $filter ), array( 0 => array( 'pipe', 'r' ), 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ), $pipes );
+	$assert( is_resource( $process ), 'jq must be available to validate the recent source changes filters.' );
+	fwrite( $pipes[0], is_string( $input ) ? json_encode( $input ) : (string) json_encode( $input, JSON_THROW_ON_ERROR ) );
+	fclose( $pipes[0] );
+	$stdout = (string) stream_get_contents( $pipes[1] );
+	$stderr = (string) stream_get_contents( $pipes[2] );
+	fclose( $pipes[1] );
+	fclose( $pipes[2] );
+	$assert( 0 === proc_close( $process ), "jq filter failed: {$stderr}" );
+	return json_decode( $stdout, true, 512, JSON_THROW_ON_ERROR );
+};
+$recent_fixture       = $read_json( $root . '/tests/recent-source-changes.fixture.json' );
+$ref_path_filter      = $workflow_filter( 'recent_ref_path_filter' );
+$split_paths_filter   = $workflow_filter( 'recent_split_paths_filter' );
+$record_filter        = $workflow_filter( 'recent_commit_record_filter' );
+$merge_filter         = $workflow_filter( 'recent_changes_merge_filter' );
+$render_filter        = $workflow_filter( 'recent_changes_render_filter' );
+foreach ( $recent_fixture['ref_paths'] as $ref => $expected_path ) {
+	$assert( $expected_path === $run_jq( $ref_path_filter, (string) $ref ), "Source ref {$ref} must strip to the directory path '{$expected_path}'." );
+}
+$assert( $recent_fixture['writable_paths']['expected'] === $run_jq( $split_paths_filter . ' | map(' . $ref_path_filter . ') | unique', $recent_fixture['writable_paths']['input'] ), 'Writable paths must split into docs directory paths for the since-date lookup.' );
+$recent_records = array();
+foreach ( $recent_fixture['api_pages'] as $api_page ) {
+	$recent_records = array_merge( $recent_records, $run_jq( $record_filter, $api_page ) );
+}
+$merged_records = $run_jq( $merge_filter, $recent_records, array( 'since' => $recent_fixture['since'] ) );
+$assert( $recent_fixture['expected_records'] === $merged_records, 'Recent source changes must union by SHA, drop the docs boundary commit, and sort newest first.' );
+$assert( $recent_fixture['expected_prompt'] === $run_jq( $render_filter, $merged_records ), 'Recent source changes must render as a dated, short-SHA commit list.' );
+$assert( $recent_fixture['expected_empty_prompt'] === $run_jq( $render_filter, array() ), 'An empty recent source changes list must render the no-changes sentence.' );
+$many_records = array();
+for ( $index = 0; $index < 45; $index++ ) {
+	$many_records[] = array( 'sha' => sprintf( '%040x', $index + 1 ), 'date' => sprintf( '2026-12-01T00:%02d:00Z', $index ), 'subject' => "change {$index}" );
+}
+$capped_records = $run_jq( $merge_filter, $many_records, array( 'since' => '' ) );
+$assert( 40 === count( $capped_records ) && 'change 44' === $capped_records[0]['subject'], 'Recent source changes must be capped at the newest 40 commits.' );
+$assert( str_contains( $maintain_docs_workflow, 'RECENT_SOURCE_CHANGES_TOKEN: ${{ github.token }}' ), 'The recent source changes brief must use the job github.token.' );
+$assert( str_contains( $maintain_docs_workflow, 'if [ "$RUN_KIND" = maintenance ]; then' ), 'The recent source changes brief must run only for maintenance.' );
+$assert( str_contains( $maintain_docs_workflow, "::warning::Could not build the recent source changes brief" ) && str_contains( $maintain_docs_workflow, 'recent_source_changes=null' ), 'An API failure must warn and continue without the brief.' );
+$assert( str_contains( $maintain_docs_workflow, 'completion_prompt="$completion_prompt"$\'\n\n\'"$recent_changes_prompt"' ), 'The recent source changes section must follow the completion prompt.' );
+$recipe_recent_fragment = 'successRequiresPr:$successRequiresPr} + (if $recentSourceChanges == null then {} else {recentSourceChanges:$recentSourceChanges} end)';
+$assert( str_contains( $maintain_docs_workflow, $recipe_recent_fragment ), 'The recipe must record runner.recentSourceChanges.' );
+$assert( str_contains( $maintain_docs_workflow, '--argjson recentSourceChanges "$recent_source_changes"' ), 'The recipe builder must receive the recent source changes list.' );
+$recent_recipe_filter = '($recent | fromjson) as $recentSourceChanges | false as $successRequiresPr | {' . $recipe_recent_fragment;
+$recipe_runner = $run_jq( $recent_recipe_filter, null, array( 'recent' => json_encode( $merged_records ) ) );
+$assert( $merged_records === ( $recipe_runner['recentSourceChanges'] ?? null ), 'runner.recentSourceChanges must carry sha, date, and subject records.' );
+$assert( ! array_key_exists( 'recentSourceChanges', $run_jq( $recent_recipe_filter, null, array( 'recent' => 'null' ) ) ), 'Runs without a brief must omit runner.recentSourceChanges.' );
+$example_recent = $example['runner']['recentSourceChanges'] ?? null;
+$assert( is_array( $example_recent ) && array() !== $example_recent, 'The maintenance recipe example must show runner.recentSourceChanges.' );
+foreach ( $example_recent as $example_change ) {
+	$assert( array( 'sha', 'date', 'subject' ) === array_keys( $example_change ), 'runner.recentSourceChanges entries must contain exactly sha, date, and subject.' );
+}
+
 $workflow_readme = (string) file_get_contents( $root . '/.github/workflows/README.md' );
 foreach ( array( 'Docs Agent Runner Recipe', 'portable recipe', 'Docs Agent owns the native package' ) as $migration_note_text ) {
 	$assert( str_contains( $workflow_readme, $migration_note_text ), "Workflow README missing agent runtime note: {$migration_note_text}" );
