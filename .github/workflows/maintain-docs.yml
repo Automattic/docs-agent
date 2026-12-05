@@ -293,10 +293,13 @@ jobs:
           # source commits since the writable docs last changed so the agent knows
           # what shipped. The brief is best-effort: any API failure logs a warning
           # and the run continues without the section.
+          # shellcheck disable=SC2016 # jq variables and literal backticks, not shell expansion
           recent_ref_path_filter='sub(":[0-9]+(-[0-9]+)?$"; "") | split("/") | (map(test("[*?\\[{]")) | index(true)) as $glob | (if $glob == null then . else .[:$glob] end) | join("/")'
           recent_split_paths_filter='split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))'
           recent_commit_record_filter='map({sha:.sha,date:.commit.committer.date,subject:(.commit.message | split("\n")[0])})'
+          # shellcheck disable=SC2016 # jq variables and literal backticks, not shell expansion
           recent_changes_merge_filter='map(select($since == "" or .date > $since)) | unique_by(.sha) | sort_by(.date, .sha) | reverse | .[:40]'
+          # shellcheck disable=SC2016 # jq variables and literal backticks, not shell expansion
           recent_changes_render_filter='if length == 0 then "No source changes since these docs last changed." else "Source changes since these docs last changed (newest first). Check each user-facing change against the docs and update or add coverage where it is missing; changes with no user-visible effect (tests, refactors, CI) need no docs:\n" + (map("- " + .date[0:10] + " `" + .sha[0:7] + "` " + .subject) | join("\n")) end'
           recent_github_commits() {
             local path="$1" per_page="$2" since="${3:-}"
