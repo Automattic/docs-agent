@@ -58,10 +58,10 @@ $assert( substr( $release_tag, 1 ) === ( $release['package_version'] ?? null ), 
 $published_assets = $release['published_assets'] ?? null;
 $assert( is_array( $published_assets ), 'WP Codebox release fixture must record published release assets.' );
 $assert( array(
-	'wp-codebox-cli-linux-x64.tar.gz' => 'sha256:a885d9e3384beeea7697c40c91f83518a7e89a6aaec23e4c9f09bbdb4c513c4a',
-	'wp-codebox-workspace-0.34.0.tgz' => 'sha256:287cb43ad832579178e513d0d7fa0fa0348b235e4a3d5c0f5afdb0f4f9e3fa9c',
-	'wp-codebox.zip' => 'sha256:4bb7fcc8eef152840a24330f115222fa14052fe1fc8094ddb9b2cc55e831aa34',
-) === $published_assets, 'WP Codebox release fixture must retain the published v0.34.0 asset digests.' );
+	'wp-codebox-cli-linux-x64.tar.gz' => 'sha256:dd121bdf04820fd0958500c84d304894c8448f20829767b394c042a6f95e86ae',
+	'wp-codebox-workspace-0.37.0.tgz' => 'sha256:e6ca461c529170374755a306c28ee4e503c7dad9e402ee9cdc1630d9bb8183bb',
+	'wp-codebox.zip' => 'sha256:793826711b68136b89494f097cfcc138435be8932f90178bc7caa285a38ab39b',
+) === $published_assets, 'WP Codebox release fixture must retain the published v0.37.0 asset digests.' );
 $run = $release['run'] ?? null;
 $assert( is_string( $run ) && preg_match( '/^\d+$/', $run ) === 1, 'WP Codebox release fixture must retain the regression run reference.' );
 $diagnostic_regression_run = $release['diagnostic_regression_run'] ?? null;
@@ -223,6 +223,9 @@ $assert( '${{ inputs.run_agent }}' === ( $caller_inputs['run_agent'] ?? null ), 
 $assert( '${{ inputs.dry_run }}' === ( $caller_inputs['dry_run'] ?? null ), 'Docs Agent must delegate dry_run so WP Codebox validates without starting a live run.' );
 $assert( '${{ inputs.max_turns }}' === ( $caller_inputs['max_turns'] ?? null ), 'Docs Agent must delegate max_turns; the producer default of 12 turns ends source-heavy runs before any write.' );
 $assert( '${{ inputs.time_budget_ms }}' === ( $caller_inputs['time_budget_ms'] ?? null ), 'Docs Agent must delegate time_budget_ms alongside max_turns.' );
+$assert( '${{ inputs.product_site }}' === ( $caller_inputs['product_site'] ?? null ), 'Docs Agent must forward product_site unchanged to WP Codebox.' );
+$assert( 'string' === ( $contract['inputs']['product_site']['type'] ?? null ) && '' === ( $contract['inputs']['product_site']['default'] ?? null ), 'WP Codebox must publish the optional product_site input with an empty default.' );
+$assert( 1 === preg_match( '/^      product_site:\n(?:        [^\n]*\n)*?        type: string\n        default: ""$/m', $maintain_workflow ), 'Docs Agent product_site input must be an optional string defaulting to empty so omitting it changes nothing.' );
 $assert( preg_match( '/validation_dependencies:\n        description: Optional caller-owned command that installs dependencies needed before validation\.\n        type: string\n        default: ""/', $workflow ) === 1, 'Docs Agent must expose validation_dependencies as an optional empty-string reusable-workflow input.' );
 $assert( preg_match( '/require_pr:\n        description: Require a published target-repository pull request for successful maintenance\.\n        type: boolean\n        default: false/', $workflow ) === 1, 'Docs Agent must expose require_pr as an optional boolean reusable-workflow input.' );
 $assert( preg_match( '/\n    if: inputs\.run_agent\n/', $workflow ) !== 1, 'Docs Agent must not skip the producer job outside the producer contract.' );

@@ -1,12 +1,12 @@
 {
-  "tag": "v0.34.0",
-  "revision": "9fce8a758b44109b86da22db68a1b6c801bdd6bb",
-  "producer_revision": "9fce8a758b44109b86da22db68a1b6c801bdd6bb",
-  "package_version": "0.34.0",
+  "tag": "v0.37.0",
+  "revision": "470b3743deb3132965f1008cb18f63e8c90d5286",
+  "producer_revision": "470b3743deb3132965f1008cb18f63e8c90d5286",
+  "package_version": "0.37.0",
   "published_assets": {
-    "wp-codebox-cli-linux-x64.tar.gz": "sha256:a885d9e3384beeea7697c40c91f83518a7e89a6aaec23e4c9f09bbdb4c513c4a",
-    "wp-codebox-workspace-0.34.0.tgz": "sha256:287cb43ad832579178e513d0d7fa0fa0348b235e4a3d5c0f5afdb0f4f9e3fa9c",
-    "wp-codebox.zip": "sha256:4bb7fcc8eef152840a24330f115222fa14052fe1fc8094ddb9b2cc55e831aa34"
+    "wp-codebox-cli-linux-x64.tar.gz": "sha256:dd121bdf04820fd0958500c84d304894c8448f20829767b394c042a6f95e86ae",
+    "wp-codebox-workspace-0.37.0.tgz": "sha256:e6ca461c529170374755a306c28ee4e503c7dad9e402ee9cdc1630d9bb8183bb",
+    "wp-codebox.zip": "sha256:793826711b68136b89494f097cfcc138435be8932f90178bc7caa285a38ab39b"
   },
   "run": "29350690551",
   "diagnostic_regression_run": "29307978522",
