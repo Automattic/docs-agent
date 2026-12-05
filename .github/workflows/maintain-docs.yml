@@ -46,7 +46,7 @@ env:
         type: string
         default: "{}"
       source_delta:
-        description: JSON array of caller-bounded source deltas with id, source_refs, and requires_documentation_change; required and non-empty for maintenance.
+        description: 'JSON array of caller-bounded source deltas with id, source_refs, requires_documentation_change, and optional status (live default, pending, or withdrawn) and status_reason; required and non-empty for maintenance. Only live entries are documented.'
         type: string
         default: "[]"
       validation_dependencies:
@@ -139,6 +139,9 @@ env:
       success_requires_pr:
         description: Whether the selected lane requires a published pull request for success.
         value: ${{ jobs.prepare.outputs.success_requires_pr }}
+      source_delta_status_counts:
+        description: JSON object counting source_delta entries by status (live, pending, withdrawn).
+        value: ${{ jobs.prepare.outputs.source_delta_status_counts }}
       validation_dependencies:
         description: Caller-owned validation dependency command included in the runner recipe.
         value: ${{ jobs.prepare.outputs.validation_dependencies }}
@@ -165,6 +168,8 @@ jobs:
       expected_artifacts: ${{ steps.config.outputs.expected_artifacts }}
       output_projections: ${{ steps.config.outputs.output_projections }}
       success_requires_pr: ${{ steps.config.outputs.success_requires_pr }}
+      has_live_source_delta: ${{ steps.config.outputs.has_live_source_delta }}
+      source_delta_status_counts: ${{ steps.config.outputs.source_delta_status_counts }}
       allowed_repos: ${{ steps.config.outputs.allowed_repos }}
       access_token_repos: ${{ steps.config.outputs.access_token_repos }}
     steps:
@@ -272,13 +277,27 @@ jobs:
             printf 'bootstrap_contract must declare positive completion criteria for bootstrap.\n' >&2
             exit 1
           fi
-          source_delta="$(printf '%s' "$INPUT_SOURCE_DELTA" | jq -c '
-            if type != "array" or any(.[]; type != "object" or (.id | type != "string" or test("\\S") | not) or (.source_refs | type != "array" or length == 0 or any(.[]; type != "string" or test("\\S") | not) or (length != (unique | length))) or (.requires_documentation_change | type != "boolean")) or ([.[].id] | length != (unique | length))
-            then error("source_delta must be a list of unique id/non-empty source_refs/requires_documentation_change objects") else . end
-          ')"
-          if [ "$RUN_KIND" = maintenance ] && [ "$(printf '%s' "$source_delta" | jq 'length')" -eq 0 ]; then
+          # Source delta status (docs-agent#209): status is optional, live by default,
+          # pending, or withdrawn. Only live entries reach the agent; pending entries
+          # are listed as "Waiting to ship"; withdrawn entries are only counted.
+          source_delta_validate_filter='if type != "array" or any(.[]; type != "object" or (.id | type != "string" or test("\\S") | not) or (.source_refs | type != "array" or length == 0 or any(.[]; type != "string" or test("\\S") | not) or (length != (unique | length))) or (.requires_documentation_change | type != "boolean") or (has("status") and (.status | IN("live", "pending", "withdrawn") | not)) or (has("status_reason") and (.status_reason | type != "string"))) or ([.[].id] | length != (unique | length)) then error("source_delta must be a list of unique id/non-empty source_refs/requires_documentation_change objects with optional status (live, pending, or withdrawn) and string status_reason") else . end'
+          source_delta_partition_filter='{live:map(select((.status // "live") == "live")),pending:map(select(.status == "pending")),counts:{live:map(select((.status // "live") == "live")) | length,pending:map(select(.status == "pending")) | length,withdrawn:map(select(.status == "withdrawn")) | length}}'
+          # shellcheck disable=SC2016 # literal backticks, not shell expansion
+          waiting_to_ship_items_filter='map("- `" + .id + "`" + (if ((.status_reason // "") | test("\\S")) then ": " + .status_reason else "" end)) | join("\n")'
+          source_delta_input="$(printf '%s' "$INPUT_SOURCE_DELTA" | jq -c "$source_delta_validate_filter")"
+          if [ "$RUN_KIND" = maintenance ] && [ "$(printf '%s' "$source_delta_input" | jq 'length')" -eq 0 ]; then
             printf 'source_delta must contain at least one caller-bounded item for maintenance.\n' >&2
             exit 1
+          fi
+          source_delta_partition="$(printf '%s' "$source_delta_input" | jq -c "$source_delta_partition_filter")"
+          source_delta="$(printf '%s' "$source_delta_partition" | jq -c '.live')"
+          source_delta_pending="$(printf '%s' "$source_delta_partition" | jq -c '.pending')"
+          source_delta_status_counts="$(printf '%s' "$source_delta_partition" | jq -c '.counts')"
+          waiting_to_ship_items="$(printf '%s' "$source_delta_pending" | jq -r "$waiting_to_ship_items_filter")"
+          has_live_source_delta=true
+          if [ "$RUN_KIND" = maintenance ] && [ "$(printf '%s' "$source_delta" | jq 'length')" -eq 0 ]; then
+            has_live_source_delta=false
+            printf 'source_delta has no live entries (%s); recording a skipped run.\n' "$source_delta_status_counts"
           fi
           # Optional backfill window for the recent source changes brief (docs-agent#202).
           # shellcheck disable=SC2016 # jq variables, not shell expansion
@@ -315,6 +334,9 @@ jobs:
             "Bootstrap contract JSON: " + ($bootstrap|tojson) + "\n" +
             "Caller-known source delta JSON: " + ($delta|tojson)
           ')"
+          if [ -n "$waiting_to_ship_items" ]; then
+            completion_prompt="$completion_prompt"$'\n\n'"Waiting to ship: these source changes are merged but not live for users yet. Do not document them and make no edits for them:"$'\n'"$waiting_to_ship_items"
+          fi
           # Recent source changes brief (docs-agent#200). Maintenance runs get the
           # source commits since the writable docs last changed so the agent knows
           # what shipped. recent_changes_since overrides the window start and raises
@@ -377,7 +399,7 @@ jobs:
           recent_source_changes=null
           recent_source_changes_since=null
           recent_source_changes_filtered=null
-          if [ "$RUN_KIND" = maintenance ]; then
+          if [ "$RUN_KIND" = maintenance ] && [ "$has_live_source_delta" = true ]; then
             if recent_brief="$(build_recent_source_changes)" && [ -n "$recent_brief" ]; then
               recent_source_changes="$(printf '%s' "$recent_brief" | jq -c '.changes')"
               recent_source_changes_since="$(printf '%s' "$recent_brief" | jq -c '.since')"
@@ -423,6 +445,8 @@ jobs:
             --argjson contextRepositories "$context_repositories" \
             --argjson bootstrapContract "$bootstrap_contract" \
             --argjson sourceDelta "$source_delta" \
+            --argjson sourceDeltaPending "$source_delta_pending" \
+            --argjson sourceDeltaStatusCounts "$source_delta_status_counts" \
             --argjson recentSourceChanges "$recent_source_changes" \
             --argjson recentSourceChangesSince "$recent_source_changes_since" \
             --argjson recentSourceChangesFiltered "$recent_source_changes_filtered" \
@@ -430,7 +454,7 @@ jobs:
             --argjson verificationCommands "$verification_commands" \
             --argjson driftChecks "$drift_checks" \
             --argjson artifactDeclarations "$artifact_declarations" \
-            '{schema:"docs-agent/runner-recipe/v1",targetRepository:$targetRepository,prompt:$prompt,docsAgent:{externalPackageSource:{repository:$repository,revision:$revision,path:$packagePath,digest:$packageDigest},agentSlug:$agentSlug},runner:{contextRepositories:$contextRepositories,bootstrapContract:$bootstrapContract,sourceDelta:$sourceDelta,validationDependencies:$validationDependencies,verificationCommands:$verificationCommands,driftChecks:$driftChecks,writablePaths:$writablePaths,baseRef:$baseRef,docsBranch:$docsBranch,successRequiresPr:$successRequiresPr} + (if $recentSourceChanges == null then {} else {recentSourceChanges:$recentSourceChanges,recentSourceChangesSince:$recentSourceChangesSince,recentSourceChangesFiltered:$recentSourceChangesFiltered} end),artifacts:{expected:($artifactDeclarations|map(.name)),declarations:$artifactDeclarations}}')"
+            '{schema:"docs-agent/runner-recipe/v1",targetRepository:$targetRepository,prompt:$prompt,docsAgent:{externalPackageSource:{repository:$repository,revision:$revision,path:$packagePath,digest:$packageDigest},agentSlug:$agentSlug},runner:{contextRepositories:$contextRepositories,bootstrapContract:$bootstrapContract,sourceDelta:$sourceDelta,sourceDeltaPending:$sourceDeltaPending,sourceDeltaStatusCounts:$sourceDeltaStatusCounts,validationDependencies:$validationDependencies,verificationCommands:$verificationCommands,driftChecks:$driftChecks,writablePaths:$writablePaths,baseRef:$baseRef,docsBranch:$docsBranch,successRequiresPr:$successRequiresPr} + (if $recentSourceChanges == null then {} else {recentSourceChanges:$recentSourceChanges,recentSourceChangesSince:$recentSourceChangesSince,recentSourceChangesFiltered:$recentSourceChangesFiltered} end),artifacts:{expected:($artifactDeclarations|map(.name)),declarations:$artifactDeclarations}}')"
           external_package_source="$(jq -cn --arg repository "Automattic/docs-agent" --arg revision "$DOCS_AGENT_PACKAGE_REVISION" --arg path "$package_path" --arg digest "$package_digest" '{repository:$repository,revision:$revision,path:$path,digest:$digest}')"
           runtime_sources='[{"version":1,"role":"component","repository":"Automattic/agents-api","revision":"78e2dd409010f98fa4d26cdd72572117384ab18d","path":".","metadata":{"slug":"agents-api","loadAs":"mu-plugin","pluginFile":"agents-api.php"}},{"version":1,"role":"provider_plugin","source":{"type":"https_zip","url":"https://downloads.wordpress.org/plugin/ai-provider-for-openai.1.0.3.zip","sha256":"48f3c0c714b3164cda79d320829830d5a0ea1116e0b19653da8af898a22d3bb6","archive_root":"ai-provider-for-openai"},"metadata":{"slug":"ai-provider-for-openai","pluginFile":"plugin.php","activate":true,"providers":["openai"]}},{"version":1,"role":"bundled_library","repository":"WordPress/php-ai-client","revision":"631704201d15ffeff7091ad3bc7156db74054956","path":".","metadata":{"library":"php-ai-client","strategy":"wordpress-scoped-bundle"}}]'
 
@@ -452,11 +476,13 @@ jobs:
             --arg runKind "$RUN_KIND" \
             --arg runUrl "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY_NAME/actions/runs/$GITHUB_RUN_ID_VALUE" \
             --arg writablePaths "$INPUT_WRITABLE_PATHS" \
+            --arg waitingToShip "$waiting_to_ship_items" \
             --argjson delta "$source_delta" '
             "Automated " + $lane + " " + $runKind + " for `" + $scope + "` by [Docs Agent](https://github.com/Automattic/docs-agent).\n\n" +
             "- Workflow run: " + $runUrl + "\n" +
             "- Writable paths: `" + $writablePaths + "`\n" +
             (if ($delta | length) > 0 then "- Source delta: " + ($delta | map("`" + .id + "`") | join(", ")) + "\n" else "" end) +
+            (if $waitingToShip != "" then "\n### Waiting to ship\n\nThese source changes are merged but not live for users yet, so this run made no doc edits for them:\n" + $waitingToShip + "\n" else "" end) +
             "\nGenerated documentation needs human review before merge. Check that every removed or rewritten line is contradicted by the source, and that accurate sections and concrete values were kept."
           ')"
 
@@ -500,6 +526,8 @@ jobs:
             printf 'expected_artifacts<<EOF\n%s\nEOF\n' "$expected_artifacts"
             printf 'output_projections<<EOF\n%s\nEOF\n' "$output_projections"
             printf 'success_requires_pr=%s\n' "$success_requires_pr"
+            printf 'has_live_source_delta=%s\n' "$has_live_source_delta"
+            printf 'source_delta_status_counts=%s\n' "$source_delta_status_counts"
           } >> "$GITHUB_OUTPUT"
 
   run-agent:
@@ -538,7 +566,7 @@ jobs:
       artifact_declarations: ${{ needs.prepare.outputs.artifact_declarations }}
       output_projections: ${{ needs.prepare.outputs.output_projections }}
       callback_data: ${{ needs.prepare.outputs.recipe_json }}
-      run_agent: ${{ inputs.run_agent }}
+      run_agent: ${{ inputs.run_agent && needs.prepare.outputs.has_live_source_delta == 'true' }}
       dry_run: ${{ inputs.dry_run }}
       max_turns: ${{ inputs.max_turns }}
       time_budget_ms: ${{ inputs.time_budget_ms }}
