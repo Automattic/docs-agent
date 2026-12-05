@@ -101,6 +101,10 @@ env:
         description: Comma-separated outbound host allowlist for runners that enforce deny-by-default egress. Exported as SECEX_EGRESS_RULES when non-empty. Empty leaves behavior unchanged.
         type: string
         default: ""
+      source_repositories:
+        description: 'Optional JSON array of read-only source repositories {host?, repo, ref?, paths?} whose recent commits join the maintenance recent source changes brief. host defaults to github.server_url, ref to the repository default branch, and paths to the whole repository. The agent may read them but never writes to them.'
+        type: string
+        default: "[]"
     secrets:
       OPENAI_API_KEY:
         description: Optional OpenAI credential used for live Docs Agent runs.
@@ -108,6 +112,9 @@ env:
       EXTERNAL_PACKAGE_SOURCE_POLICY:
         description: Version 1 JSON policy authorizing Docs Agent standalone native packages.
         required: true
+      SOURCE_READ_TOKENS:
+        description: Optional JSON map of host to read token, such as {"https://github.example.com":"<token>"}, used only by prepare to list commits in source_repositories. Hosts without a token are read anonymously. Never forwarded to the agent or publication.
+        required: false
       PUBLISH_TOKEN:
         description: Optional explicit token for checkout and publication. Takes precedence over PUBLISH_APP_ID/PUBLISH_APP_PRIVATE_KEY; when neither is set, WP Codebox uses the caller-scoped github.token, whose pull requests do not trigger pull_request workflows.
         required: false
@@ -188,6 +195,8 @@ jobs:
           INPUT_PROMPT: ${{ inputs.prompt }}
           INPUT_WRITABLE_PATHS: ${{ inputs.writable_paths }}
           INPUT_RECENT_CHANGES_SINCE: ${{ inputs.recent_changes_since }}
+          INPUT_SOURCE_REPOSITORIES: ${{ inputs.source_repositories }}
+          SOURCE_READ_TOKENS: ${{ secrets.SOURCE_READ_TOKENS }}
           RUN_AGENT: ${{ inputs.run_agent }}
           DRY_RUN: ${{ inputs.dry_run }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -309,6 +318,26 @@ jobs:
               exit 1
             fi
           fi
+          # Read-only source repositories for the recent source changes brief (docs-agent#210).
+          # Hosts normalize to https://<name>; the label names the repository on each brief line.
+          # shellcheck disable=SC2016 # jq variables, not shell expansion
+          source_repositories_filter='($server | sub("^https://"; "") | rtrimstr("/")) as $default | if type != "array" or any(.[]; type != "object" or (.repo | type != "string" or (test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$") | not)) or ((.host // $default) | type != "string" or (test("^(https://)?[A-Za-z0-9.-]+(:[0-9]+)?/?$") | not)) or (has("ref") and (.ref | type != "string" or (test("^\\S+$") | not))) or (has("paths") and (.paths | type != "array" or any(.[]; type != "string" or (test("\\S") | not))))) then error("source_repositories must be a list of {host?, repo, ref?, paths?} objects") else map(((.host // $default) | sub("^https://"; "") | rtrimstr("/")) as $host | {host:("https://" + $host),repo,ref:(.ref // ""),paths:(.paths // []),label:(if $host == $default then .repo else $host + "/" + .repo end)}) end'
+          # shellcheck disable=SC2016 # jq variables, not shell expansion
+          source_read_tokens_filter='if type != "object" or any(to_entries[]; (.key | test("^(https://)?[A-Za-z0-9.-]+(:[0-9]+)?/?$") | not) or (.value | type != "string" or length == 0)) then error("SOURCE_READ_TOKENS must map hosts to non-empty tokens") else with_entries(.key |= ("https://" + (sub("^https://"; "") | rtrimstr("/")))) end'
+          recent_source_api_filter='if . == "https://github.com" then "https://api.github.com" else . + "/api/v3" end'
+          if ! source_repositories="$(printf '%s' "${INPUT_SOURCE_REPOSITORIES:-[]}" | jq -c --arg server "$GITHUB_SERVER_URL" "$source_repositories_filter" 2>/dev/null)" || [ -z "$source_repositories" ]; then
+            printf 'source_repositories must be a JSON array of {host?, repo, ref?, paths?} objects with repo as owner/name, host as an https URL, ref as a non-empty string, and paths as non-empty strings.\n' >&2
+            exit 1
+          fi
+          source_read_tokens_input="${SOURCE_READ_TOKENS:-}"
+          if [ -z "$source_read_tokens_input" ]; then source_read_tokens_input='{}'; fi
+          if ! source_read_tokens="$(printf '%s' "$source_read_tokens_input" | jq -c "$source_read_tokens_filter" 2>/dev/null)" || [ -z "$source_read_tokens" ]; then
+            printf 'SOURCE_READ_TOKENS must be a JSON object mapping hosts to non-empty token strings.\n' >&2
+            exit 1
+          fi
+          while IFS= read -r source_token; do
+            if [ -n "$source_token" ]; then printf '::add-mask::%s\n' "$source_token"; fi
+          done < <(printf '%s' "$source_read_tokens" | jq -r '.[]')
           if ! printf '%s' "$DOCS_AGENT_PACKAGE_REVISION" | grep -Eq '^[0-9a-fA-F]{40}$'; then
             printf 'DOCS_AGENT_PACKAGE_REVISION must be a full immutable Docs Agent commit SHA.\n' >&2
             exit 1
@@ -337,6 +366,10 @@ jobs:
           if [ -n "$waiting_to_ship_items" ]; then
             completion_prompt="$completion_prompt"$'\n\n'"Waiting to ship: these source changes are merged but not live for users yet. Do not document them and make no edits for them:"$'\n'"$waiting_to_ship_items"
           fi
+          if [ "$(printf '%s' "$source_repositories" | jq 'length')" -gt 0 ]; then
+            source_repositories_prompt="$(printf '%s' "$source_repositories" | jq -r '"Read-only source repositories (read them by owner/repo with the read-only GitHub tools; never edit them; recent source changes from them are labeled with the repository):\n" + (map("- " + .repo + " on " + .host + " (ref: " + (if .ref == "" then "default branch" else .ref end) + "; paths: " + (if (.paths | length) == 0 then "whole repository" else (.paths | join(", ")) end) + "; label: " + .label + ")") | join("\n"))')"
+            completion_prompt="$completion_prompt"$'\n\n'"$source_repositories_prompt"
+          fi
           # Recent source changes brief (docs-agent#200). Maintenance runs get the
           # source commits since the writable docs last changed so the agent knows
           # what shipped. recent_changes_since overrides the window start and raises
@@ -349,22 +382,28 @@ jobs:
           # Union by SHA, drop conventional-commit types with no user-visible effect
           # (docs-agent#204), then cap, so the cap counts only kept commits.
           # shellcheck disable=SC2016 # jq variables and literal backticks, not shell expansion
-          recent_changes_merge_filter='map(select($since == "" or .date > $since)) | unique_by(.sha) | (map(select(.subject | test("^(release|chore|ci|build|test|refactor|style|docs)(\\([^)]*\\))?!?:") | not))) as $kept | {changes:($kept | sort_by(.date, .sha) | reverse | .[:($cap | tonumber)]),filtered:(length - ($kept | length))}'
+          recent_changes_merge_filter='map(select($since == "" or .date > $since)) | unique_by([(.repository // ""), .sha]) | (map(select(.subject | test("^(release|chore|ci|build|test|refactor|style|docs)(\\([^)]*\\))?!?:") | not))) as $kept | {changes:($kept | sort_by(.date, .sha) | reverse | .[:($cap | tonumber)]),filtered:(length - ($kept | length))}'
           # shellcheck disable=SC2016 # jq variables and literal backticks, not shell expansion
-          recent_changes_render_filter='(if $basis == "input" then "since " + $since[0:10] else "since these docs last changed" end) as $window | if length == 0 then "No source changes " + $window + "." else "Source changes " + $window + " (newest first). Check each user-facing change against the docs and update or add coverage where it is missing; changes with no user-visible effect (tests, refactors, CI) need no docs:\n" + (map("- " + .date[0:10] + " `" + .sha[0:7] + "` " + .subject) | join("\n")) end'
-          recent_github_commits() {
-            local path="$1" per_page="$2" since="${3:-}"
-            # The API host comes from the runner context (github.api_url) so GHES runs read their own instance.
-            if [ -z "$GITHUB_API_URL_VALUE" ]; then return 1; fi
-            local -a args=(--data-urlencode "sha=$INPUT_BASE_REF" --data-urlencode "per_page=$per_page")
+          recent_changes_render_filter='(if $basis == "input" then "since " + $since[0:10] else "since these docs last changed" end) as $window | if length == 0 then "No source changes " + $window + "." else "Source changes " + $window + " (newest first). Check each user-facing change against the docs and update or add coverage where it is missing; changes with no user-visible effect (tests, refactors, CI) need no docs:\n" + (map("- " + .date[0:10] + " `" + .sha[0:7] + "` " + (if .repository then "[" + .repository + "] " else "" end) + .subject) | join("\n")) end'
+          # Lists commits from any repository; an empty token reads anonymously and an empty ref uses the default branch.
+          recent_repository_commits() {
+            local api="$1" repo="$2" token="$3" ref="$4" path="$5" per_page="$6" since="${7:-}"
+            local -a args=(--data-urlencode "per_page=$per_page") auth=()
+            if [ -n "$ref" ]; then args+=(--data-urlencode "sha=$ref"); fi
             if [ -n "$path" ]; then args+=(--data-urlencode "path=$path"); fi
             if [ -n "$since" ]; then args+=(--data-urlencode "since=$since"); fi
+            if [ -n "$token" ]; then auth=(-H "Authorization: Bearer $token"); fi
             curl --fail --silent --show-error --location --max-time 30 --get \
               -H 'Accept: application/vnd.github+json' \
               -H 'X-GitHub-Api-Version: 2022-11-28' \
-              -H "Authorization: Bearer $RECENT_SOURCE_CHANGES_TOKEN" \
-              "$GITHUB_API_URL_VALUE/repos/$GITHUB_REPOSITORY_NAME/commits" \
+              "${auth[@]}" \
+              "$api/repos/$repo/commits" \
               "${args[@]}"
+          }
+          recent_github_commits() {
+            # The API host comes from the runner context (github.api_url) so GHES runs read their own instance.
+            if [ -z "$GITHUB_API_URL_VALUE" ]; then return 1; fi
+            recent_repository_commits "$GITHUB_API_URL_VALUE" "$GITHUB_REPOSITORY_NAME" "$RECENT_SOURCE_CHANGES_TOKEN" "$INPUT_BASE_REF" "$@"
           }
           recent_changes_cap=40
           if [ -n "$recent_changes_since" ]; then recent_changes_cap=80; fi
@@ -393,6 +432,26 @@ jobs:
               records="$(printf '%s' "$response" | jq -c "$recent_commit_record_filter")" || return 1
               commits="$(jq -cn --argjson a "$commits" --argjson b "$records" '$a + $b')" || return 1
             done <<< "$source_paths"
+            # Each source repository uses its host's API and read token; once any is
+            # listed, every brief line carries a repository label (docs-agent#210).
+            if [ "$(printf '%s' "$source_repositories" | jq 'length')" -gt 0 ]; then
+              commits="$(printf '%s' "$commits" | jq -c --arg label "$GITHUB_REPOSITORY_NAME" 'map(. + {repository:$label})')" || return 1
+              while IFS= read -r source_repository; do
+                local host repo ref label api token
+                host="$(printf '%s' "$source_repository" | jq -r '.host')" || return 1
+                repo="$(printf '%s' "$source_repository" | jq -r '.repo')" || return 1
+                ref="$(printf '%s' "$source_repository" | jq -r '.ref')" || return 1
+                label="$(printf '%s' "$source_repository" | jq -r '.label')" || return 1
+                api="$(jq -nr --arg host "$host" "\$host | $recent_source_api_filter")" || return 1
+                token="$(printf '%s' "$source_read_tokens" | jq -r --arg host "$host" '.[$host] // empty')" || return 1
+                source_paths="$(printf '%s' "$source_repository" | jq -r "if (.paths | length) == 0 then \"\" else (.paths | map($recent_ref_path_filter) | unique | .[]) end")" || return 1
+                while IFS= read -r path; do
+                  response="$(recent_repository_commits "$api" "$repo" "$token" "$ref" "$path" "$recent_changes_cap" "$since")" || return 1
+                  records="$(printf '%s' "$response" | jq -c --arg label "$label" "$recent_commit_record_filter | map(. + {repository:\$label})")" || return 1
+                  commits="$(jq -cn --argjson a "$commits" --argjson b "$records" '$a + $b')" || return 1
+                done <<< "$source_paths"
+              done < <(printf '%s' "$source_repositories" | jq -c '.[]')
+            fi
             changes="$(printf '%s' "$commits" | jq -c --arg since "$docs_since" --arg cap "$recent_changes_cap" "$recent_changes_merge_filter")" || return 1
             jq -cn --argjson merged "$changes" --arg date "$since" --arg basis "$basis" '{changes:$merged.changes,filtered:$merged.filtered,since:{date:$date,basis:$basis}}'
           }

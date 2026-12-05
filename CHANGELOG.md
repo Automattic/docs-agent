@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file. Entries are
 
 ### Added
 - `source_delta` entries accept an optional `status` (`live` default, `pending`, or `withdrawn`) and `status_reason`. Only live entries are documented; pending entries are listed under "Waiting to ship" in the prompt and PR body; a maintenance delta with no live entries records a skipped run; counts by status are recorded as `runner.sourceDeltaStatusCounts` and the `source_delta_status_counts` output (docs-agent#209).
+- `maintain-docs.yml` accepts `source_repositories` (JSON array of `{host?, repo, ref?, paths?}`) and the optional `SOURCE_READ_TOKENS` secret (JSON map of host to token). Maintenance runs add the commits from those repositories to the recent source changes brief, each line labeled with its repository, and name them in the completion prompt for read-only access. Source tokens stay in `prepare` ([docs-agent#210](https://github.com/Automattic/docs-agent/issues/210)).
 
 ## [0.3.0] - 2026-06-22
 
