@@ -85,6 +85,10 @@ env:
         description: Agent run time budget in milliseconds.
         type: number
         default: 1800000
+      recent_changes_since:
+        description: 'Optional start of the recent source changes window for maintenance: an ISO 8601 date (2026-11-01), a UTC datetime (2026-11-01T00:00:00Z), or a day count such as 30d. Replaces the docs-last-changed date and raises the brief cap from 40 to 80 commits. Empty keeps the docs-last-changed window.'
+        type: string
+        default: ""
       product_site:
         description: 'Optional JSON read-only product site {blueprint, plugins, start_url, login_role}, forwarded unchanged to WP Codebox. When set, the agent can call product_page_view to check real screens. Empty leaves behavior unchanged.'
         type: string
@@ -167,6 +171,7 @@ jobs:
           INPUT_VALIDATION_DEPENDENCIES: ${{ inputs.validation_dependencies }}
           INPUT_PROMPT: ${{ inputs.prompt }}
           INPUT_WRITABLE_PATHS: ${{ inputs.writable_paths }}
+          INPUT_RECENT_CHANGES_SINCE: ${{ inputs.recent_changes_since }}
           RUN_AGENT: ${{ inputs.run_agent }}
           DRY_RUN: ${{ inputs.dry_run }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -264,6 +269,16 @@ jobs:
             printf 'source_delta must contain at least one caller-bounded item for maintenance.\n' >&2
             exit 1
           fi
+          # Optional backfill window for the recent source changes brief (docs-agent#202).
+          # shellcheck disable=SC2016 # jq variables, not shell expansion
+          recent_changes_since_filter='if test("^[1-9][0-9]*d$") then (($now | tonumber) - ((rtrimstr("d") | tonumber) * 86400) | floor | todate) elif test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$") then (. + "T00:00:00Z") as $value | ($value | try (fromdateiso8601 | todate) catch "") as $parsed | (if $parsed == $value then $parsed else error("invalid date") end) elif test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$") then . as $value | ($value | try (fromdateiso8601 | todate) catch "") as $parsed | (if $parsed == $value then $parsed else error("invalid datetime") end) else error("unsupported format") end'
+          recent_changes_since=""
+          if [ -n "$INPUT_RECENT_CHANGES_SINCE" ]; then
+            if ! recent_changes_since="$(jq -nr --arg value "$INPUT_RECENT_CHANGES_SINCE" --arg now "$(date -u +%s)" "\$value | $recent_changes_since_filter" 2>/dev/null)" || [ -z "$recent_changes_since" ]; then
+              printf 'recent_changes_since must be an ISO 8601 date (2026-11-01), a UTC datetime (2026-11-01T00:00:00Z), or a positive day count such as 30d; got: %s\n' "$INPUT_RECENT_CHANGES_SINCE" >&2
+              exit 1
+            fi
+          fi
           if ! printf '%s' "$DOCS_AGENT_PACKAGE_REVISION" | grep -Eq '^[0-9a-fA-F]{40}$'; then
             printf 'DOCS_AGENT_PACKAGE_REVISION must be a full immutable Docs Agent commit SHA.\n' >&2
             exit 1
@@ -291,16 +306,17 @@ jobs:
           ')"
           # Recent source changes brief (docs-agent#200). Maintenance runs get the
           # source commits since the writable docs last changed so the agent knows
-          # what shipped. The brief is best-effort: any API failure logs a warning
+          # what shipped. recent_changes_since overrides the window start and raises
+          # the cap to 80 (docs-agent#202). The brief is best-effort: any API failure logs a warning
           # and the run continues without the section.
           # shellcheck disable=SC2016 # jq variables and literal backticks, not shell expansion
           recent_ref_path_filter='sub(":[0-9]+(-[0-9]+)?$"; "") | split("/") | (map(test("[*?\\[{]")) | index(true)) as $glob | (if $glob == null then . else .[:$glob] end) | join("/")'
           recent_split_paths_filter='split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))'
           recent_commit_record_filter='map({sha:.sha,date:.commit.committer.date,subject:(.commit.message | split("\n")[0])})'
           # shellcheck disable=SC2016 # jq variables and literal backticks, not shell expansion
-          recent_changes_merge_filter='map(select($since == "" or .date > $since)) | unique_by(.sha) | sort_by(.date, .sha) | reverse | .[:40]'
+          recent_changes_merge_filter='map(select($since == "" or .date > $since)) | unique_by(.sha) | sort_by(.date, .sha) | reverse | .[:($cap | tonumber)]'
           # shellcheck disable=SC2016 # jq variables and literal backticks, not shell expansion
-          recent_changes_render_filter='if length == 0 then "No source changes since these docs last changed." else "Source changes since these docs last changed (newest first). Check each user-facing change against the docs and update or add coverage where it is missing; changes with no user-visible effect (tests, refactors, CI) need no docs:\n" + (map("- " + .date[0:10] + " `" + .sha[0:7] + "` " + .subject) | join("\n")) end'
+          recent_changes_render_filter='(if $basis == "input" then "since " + $since[0:10] else "since these docs last changed" end) as $window | if length == 0 then "No source changes " + $window + "." else "Source changes " + $window + " (newest first). Check each user-facing change against the docs and update or add coverage where it is missing; changes with no user-visible effect (tests, refactors, CI) need no docs:\n" + (map("- " + .date[0:10] + " `" + .sha[0:7] + "` " + .subject) | join("\n")) end'
           recent_github_commits() {
             local path="$1" per_page="$2" since="${3:-}"
             local -a args=(--data-urlencode "sha=$INPUT_BASE_REF" --data-urlencode "per_page=$per_page")
@@ -313,32 +329,48 @@ jobs:
               "${GITHUB_API_URL_VALUE:-https://api.github.com}/repos/$GITHUB_REPOSITORY_NAME/commits" \
               "${args[@]}"
           }
+          recent_changes_cap=40
+          if [ -n "$recent_changes_since" ]; then recent_changes_cap=80; fi
           build_recent_source_changes() {
-            local docs_paths source_paths path response date since="" docs_since="" commits='[]' records
-            docs_paths="$(printf '%s' "$INPUT_WRITABLE_PATHS" | jq -Rr "$recent_split_paths_filter | map($recent_ref_path_filter) | unique | .[]")" || return 1
-            while IFS= read -r path; do
-              response="$(recent_github_commits "$path" 1)" || return 1
-              date="$(printf '%s' "$response" | jq -r '.[0].commit.committer.date // empty')" || return 1
-              if [ -n "$date" ] && [[ "$date" > "$docs_since" ]]; then docs_since="$date"; fi
-            done <<< "$docs_paths"
-            since="$docs_since"
-            if [ -z "$since" ]; then since="$(date -u -d '30 days ago' +%Y-%m-%dT%H:%M:%SZ)" || return 1; fi
+            local docs_paths source_paths path response date since="" docs_since="" basis commits='[]' records changes
+            if [ -n "$recent_changes_since" ]; then
+              since="$recent_changes_since"
+              basis=input
+            else
+              docs_paths="$(printf '%s' "$INPUT_WRITABLE_PATHS" | jq -Rr "$recent_split_paths_filter | map($recent_ref_path_filter) | unique | .[]")" || return 1
+              while IFS= read -r path; do
+                response="$(recent_github_commits "$path" 1)" || return 1
+                date="$(printf '%s' "$response" | jq -r '.[0].commit.committer.date // empty')" || return 1
+                if [ -n "$date" ] && [[ "$date" > "$docs_since" ]]; then docs_since="$date"; fi
+              done <<< "$docs_paths"
+              since="$docs_since"
+              basis=docs_last_changed
+              if [ -z "$since" ]; then
+                since="$(date -u -d '30 days ago' +%Y-%m-%dT%H:%M:%SZ)" || return 1
+                basis=fallback_30_days
+              fi
+            fi
             source_paths="$(printf '%s' "$source_delta" | jq -r "[.[].source_refs[] | $recent_ref_path_filter] | unique | .[]")" || return 1
             while IFS= read -r path; do
-              response="$(recent_github_commits "$path" 50 "$since")" || return 1
+              response="$(recent_github_commits "$path" "$recent_changes_cap" "$since")" || return 1
               records="$(printf '%s' "$response" | jq -c "$recent_commit_record_filter")" || return 1
               commits="$(jq -cn --argjson a "$commits" --argjson b "$records" '$a + $b')" || return 1
             done <<< "$source_paths"
-            printf '%s' "$commits" | jq -c --arg since "$docs_since" "$recent_changes_merge_filter"
+            changes="$(printf '%s' "$commits" | jq -c --arg since "$docs_since" --arg cap "$recent_changes_cap" "$recent_changes_merge_filter")" || return 1
+            jq -cn --argjson changes "$changes" --arg date "$since" --arg basis "$basis" '{changes:$changes,since:{date:$date,basis:$basis}}'
           }
           recent_source_changes=null
+          recent_source_changes_since=null
           if [ "$RUN_KIND" = maintenance ]; then
-            if recent_source_changes="$(build_recent_source_changes)" && [ -n "$recent_source_changes" ]; then
-              recent_changes_prompt="$(printf '%s' "$recent_source_changes" | jq -r "$recent_changes_render_filter")"
+            if recent_brief="$(build_recent_source_changes)" && [ -n "$recent_brief" ]; then
+              recent_source_changes="$(printf '%s' "$recent_brief" | jq -c '.changes')"
+              recent_source_changes_since="$(printf '%s' "$recent_brief" | jq -c '.since')"
+              recent_changes_prompt="$(printf '%s' "$recent_source_changes" | jq -r --arg basis "$(printf '%s' "$recent_source_changes_since" | jq -r '.basis')" --arg since "$(printf '%s' "$recent_source_changes_since" | jq -r '.date')" "$recent_changes_render_filter")"
               completion_prompt="$completion_prompt"$'\n\n'"$recent_changes_prompt"
-              printf 'Recent source changes brief: %s commit(s).\n' "$(printf '%s' "$recent_source_changes" | jq 'length')"
+              printf 'Recent source changes brief: %s commit(s) since %s (%s).\n' "$(printf '%s' "$recent_source_changes" | jq 'length')" "$(printf '%s' "$recent_source_changes_since" | jq -r '.date')" "$(printf '%s' "$recent_source_changes_since" | jq -r '.basis')"
             else
               recent_source_changes=null
+              recent_source_changes_since=null
               printf '::warning::Could not build the recent source changes brief from the GitHub API; continuing without it.\n'
             fi
           fi
@@ -374,11 +406,12 @@ jobs:
             --argjson bootstrapContract "$bootstrap_contract" \
             --argjson sourceDelta "$source_delta" \
             --argjson recentSourceChanges "$recent_source_changes" \
+            --argjson recentSourceChangesSince "$recent_source_changes_since" \
             --argjson successRequiresPr "$success_requires_pr" \
             --argjson verificationCommands "$verification_commands" \
             --argjson driftChecks "$drift_checks" \
             --argjson artifactDeclarations "$artifact_declarations" \
-            '{schema:"docs-agent/runner-recipe/v1",targetRepository:$targetRepository,prompt:$prompt,docsAgent:{externalPackageSource:{repository:$repository,revision:$revision,path:$packagePath,digest:$packageDigest},agentSlug:$agentSlug},runner:{contextRepositories:$contextRepositories,bootstrapContract:$bootstrapContract,sourceDelta:$sourceDelta,validationDependencies:$validationDependencies,verificationCommands:$verificationCommands,driftChecks:$driftChecks,writablePaths:$writablePaths,baseRef:$baseRef,docsBranch:$docsBranch,successRequiresPr:$successRequiresPr} + (if $recentSourceChanges == null then {} else {recentSourceChanges:$recentSourceChanges} end),artifacts:{expected:($artifactDeclarations|map(.name)),declarations:$artifactDeclarations}}')"
+            '{schema:"docs-agent/runner-recipe/v1",targetRepository:$targetRepository,prompt:$prompt,docsAgent:{externalPackageSource:{repository:$repository,revision:$revision,path:$packagePath,digest:$packageDigest},agentSlug:$agentSlug},runner:{contextRepositories:$contextRepositories,bootstrapContract:$bootstrapContract,sourceDelta:$sourceDelta,validationDependencies:$validationDependencies,verificationCommands:$verificationCommands,driftChecks:$driftChecks,writablePaths:$writablePaths,baseRef:$baseRef,docsBranch:$docsBranch,successRequiresPr:$successRequiresPr} + (if $recentSourceChanges == null then {} else {recentSourceChanges:$recentSourceChanges,recentSourceChangesSince:$recentSourceChangesSince} end),artifacts:{expected:($artifactDeclarations|map(.name)),declarations:$artifactDeclarations}}')"
           external_package_source="$(jq -cn --arg repository "Automattic/docs-agent" --arg revision "$DOCS_AGENT_PACKAGE_REVISION" --arg path "$package_path" --arg digest "$package_digest" '{repository:$repository,revision:$revision,path:$path,digest:$digest}')"
           runtime_sources='[{"version":1,"role":"component","repository":"Automattic/agents-api","revision":"78e2dd409010f98fa4d26cdd72572117384ab18d","path":".","metadata":{"slug":"agents-api","loadAs":"mu-plugin","pluginFile":"agents-api.php"}},{"version":1,"role":"provider_plugin","source":{"type":"https_zip","url":"https://downloads.wordpress.org/plugin/ai-provider-for-openai.1.0.3.zip","sha256":"48f3c0c714b3164cda79d320829830d5a0ea1116e0b19653da8af898a22d3bb6","archive_root":"ai-provider-for-openai"},"metadata":{"slug":"ai-provider-for-openai","pluginFile":"plugin.php","activate":true,"providers":["openai"]}},{"version":1,"role":"bundled_library","repository":"WordPress/php-ai-client","revision":"631704201d15ffeff7091ad3bc7156db74054956","path":".","metadata":{"library":"php-ai-client","strategy":"wordpress-scoped-bundle"}}]'
 

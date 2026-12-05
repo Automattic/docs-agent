@@ -22,6 +22,7 @@
     "recentSourceChanges": [
       { "sha": "abc1234def5678900000000000000000000000aa", "date": "2026-12-04T15:30:00Z", "subject": "feat(runtime): add retry budget setting (#42)" }
     ],
+    "recentSourceChangesSince": { "date": "2026-11-20T09:00:00Z", "basis": "docs_last_changed" },
     "verificationCommands": [],
     "driftChecks": [
       {
