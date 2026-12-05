@@ -19,6 +19,9 @@
     "sourceDelta": [
       { "id": "agents-api-runtime-contract", "source_refs": ["src/runtime/**", "tests/runtime/**"], "requires_documentation_change": false }
     ],
+    "recentSourceChanges": [
+      { "sha": "abc1234def5678900000000000000000000000aa", "date": "2026-12-04T15:30:00Z", "subject": "feat(runtime): add retry budget setting (#42)" }
+    ],
     "verificationCommands": [],
     "driftChecks": [
       {

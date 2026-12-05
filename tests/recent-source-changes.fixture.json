@@ -1,0 +1,32 @@
+{
+  "ref_paths": {
+    "src/runtime/**": "src/runtime",
+    "inc/link-pages/*.php": "inc/link-pages",
+    "src/service.php:10-40": "src/service.php",
+    "README.md": "README.md",
+    "**/*.php": ""
+  },
+  "writable_paths": {
+    "input": " README.md, docs/** ,,",
+    "expected": ["README.md", "docs"]
+  },
+  "since": "2026-11-20T09:00:00Z",
+  "api_pages": [
+    [
+      { "sha": "abc1234def5678900000000000000000000000aa", "commit": { "committer": { "date": "2026-12-04T15:30:00Z" }, "message": "feat(link-pages): default tab setting separate from tab order (#2160)\n\nLonger body that must not reach the prompt." } },
+      { "sha": "bcd2345ef01234500000000000000000000000bb", "commit": { "committer": { "date": "2026-12-01T08:00:00Z" }, "message": "test(link-pages): cover tab order" } },
+      { "sha": "0000000000000000000000000000000000000000", "commit": { "committer": { "date": "2026-11-20T09:00:00Z" }, "message": "docs: last docs commit" } }
+    ],
+    [
+      { "sha": "bcd2345ef01234500000000000000000000000bb", "commit": { "committer": { "date": "2026-12-01T08:00:00Z" }, "message": "test(link-pages): cover tab order" } },
+      { "sha": "cde3456f012345600000000000000000000000cc", "commit": { "committer": { "date": "2026-12-03T12:00:00Z" }, "message": "feat(link-pages): add \"Set up my page\" builder (#2155)" } }
+    ]
+  ],
+  "expected_records": [
+    { "sha": "abc1234def5678900000000000000000000000aa", "date": "2026-12-04T15:30:00Z", "subject": "feat(link-pages): default tab setting separate from tab order (#2160)" },
+    { "sha": "cde3456f012345600000000000000000000000cc", "date": "2026-12-03T12:00:00Z", "subject": "feat(link-pages): add \"Set up my page\" builder (#2155)" },
+    { "sha": "bcd2345ef01234500000000000000000000000bb", "date": "2026-12-01T08:00:00Z", "subject": "test(link-pages): cover tab order" }
+  ],
+  "expected_prompt": "Source changes since these docs last changed (newest first). Check each user-facing change against the docs and update or add coverage where it is missing; changes with no user-visible effect (tests, refactors, CI) need no docs:\n- 2026-12-04 `abc1234` feat(link-pages): default tab setting separate from tab order (#2160)\n- 2026-12-03 `cde3456` feat(link-pages): add \"Set up my page\" builder (#2155)\n- 2026-12-01 `bcd2345` test(link-pages): cover tab order",
+  "expected_empty_prompt": "No source changes since these docs last changed."
+}
