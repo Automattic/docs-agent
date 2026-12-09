@@ -58,10 +58,10 @@ $assert( substr( $release_tag, 1 ) === ( $release['package_version'] ?? null ), 
 $published_assets = $release['published_assets'] ?? null;
 $assert( is_array( $published_assets ), 'WP Codebox release fixture must record published release assets.' );
 $assert( array(
-	'wp-codebox-cli-linux-x64.tar.gz' => 'sha256:97907a726337f2fb113252f67c616146676456ff997223592376649cd5fbb101',
-	'wp-codebox-workspace-0.43.0.tgz' => 'sha256:0af12c1208c233d9ac4dcc51465fbe43a5e64b24430d0d40d02f72842ca602f2',
-	'wp-codebox.zip' => 'sha256:40a8b9411bd0407498d0b6c70192bac57b5fda7055c24e187d066d5c97485906',
-) === $published_assets, 'WP Codebox release fixture must retain the published v0.43.0 asset digests.' );
+	'wp-codebox-cli-linux-x64.tar.gz' => 'sha256:d751b9e75367e9f1b5a4e0603c73cb50a4200cf2484c705b57c870a54edd6387',
+	'wp-codebox-workspace-0.43.1.tgz' => 'sha256:69963bd46c2a7714a71e9c9576292e0153b986f39b3d5a9a8561392fa870b76f',
+	'wp-codebox.zip' => 'sha256:b1c20f6ec64d73ac5b0ea6dc582a8720063c8acef2d47415389745803f37b08f',
+) === $published_assets, 'WP Codebox release fixture must retain the published v0.43.1 asset digests.' );
 $run = $release['run'] ?? null;
 $assert( is_string( $run ) && preg_match( '/^\d+$/', $run ) === 1, 'WP Codebox release fixture must retain the regression run reference.' );
 $diagnostic_regression_run = $release['diagnostic_regression_run'] ?? null;
