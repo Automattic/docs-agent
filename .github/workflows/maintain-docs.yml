@@ -596,15 +596,10 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
-    # Follow-up (docs-agent#207): forward runner_labels and egress_allowlist to WP Codebox once
-    # the pinned run-agent-task.yml declares them. Reusable-workflow calls reject undeclared
-    # inputs, so forwarding them to this v0.37.0 pin would make the workflow invalid.
-    #   runner_labels: ${{ inputs.runner_labels }}
-    #   egress_allowlist: ${{ inputs.egress_allowlist }}
-    uses: Automattic/wp-codebox/.github/workflows/run-agent-task.yml@470b3743deb3132965f1008cb18f63e8c90d5286 # v0.37.0
+    uses: Automattic/wp-codebox/.github/workflows/run-agent-task.yml@8990a43c39570677186638164c0e883104951d17 # v0.43.0
     with:
-      wp_codebox_release_ref: v0.37.0
-      wp_codebox_workflow_ref: 470b3743deb3132965f1008cb18f63e8c90d5286
+      wp_codebox_release_ref: v0.43.0
+      wp_codebox_workflow_ref: 8990a43c39570677186638164c0e883104951d17
       external_package_source: ${{ needs.prepare.outputs.external_package_source }}
       runtime_sources: ${{ needs.prepare.outputs.runtime_sources }}
       workload_id: docs-agent-${{ inputs.audience }}-${{ inputs.run_kind }}
@@ -630,6 +625,8 @@ jobs:
       max_turns: ${{ inputs.max_turns }}
       time_budget_ms: ${{ inputs.time_budget_ms }}
       product_site: ${{ inputs.product_site }}
+      runner_labels: ${{ inputs.runner_labels }}
+      egress_allowlist: ${{ inputs.egress_allowlist }}
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       ACCESS_TOKEN: ${{ secrets.PUBLISH_TOKEN }}

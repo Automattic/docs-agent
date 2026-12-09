@@ -58,10 +58,10 @@ $assert( substr( $release_tag, 1 ) === ( $release['package_version'] ?? null ), 
 $published_assets = $release['published_assets'] ?? null;
 $assert( is_array( $published_assets ), 'WP Codebox release fixture must record published release assets.' );
 $assert( array(
-	'wp-codebox-cli-linux-x64.tar.gz' => 'sha256:dd121bdf04820fd0958500c84d304894c8448f20829767b394c042a6f95e86ae',
-	'wp-codebox-workspace-0.37.0.tgz' => 'sha256:e6ca461c529170374755a306c28ee4e503c7dad9e402ee9cdc1630d9bb8183bb',
-	'wp-codebox.zip' => 'sha256:793826711b68136b89494f097cfcc138435be8932f90178bc7caa285a38ab39b',
-) === $published_assets, 'WP Codebox release fixture must retain the published v0.37.0 asset digests.' );
+	'wp-codebox-cli-linux-x64.tar.gz' => 'sha256:97907a726337f2fb113252f67c616146676456ff997223592376649cd5fbb101',
+	'wp-codebox-workspace-0.43.0.tgz' => 'sha256:0af12c1208c233d9ac4dcc51465fbe43a5e64b24430d0d40d02f72842ca602f2',
+	'wp-codebox.zip' => 'sha256:40a8b9411bd0407498d0b6c70192bac57b5fda7055c24e187d066d5c97485906',
+) === $published_assets, 'WP Codebox release fixture must retain the published v0.43.0 asset digests.' );
 $run = $release['run'] ?? null;
 $assert( is_string( $run ) && preg_match( '/^\d+$/', $run ) === 1, 'WP Codebox release fixture must retain the regression run reference.' );
 $diagnostic_regression_run = $release['diagnostic_regression_run'] ?? null;
@@ -477,16 +477,15 @@ foreach ( glob( $root . '/.github/workflows/*.yml' ) as $workflow_file ) {
 		$assert( 1 === preg_match( '/^ # v\d+(?:\.\d+)*\S*$/', $uses_match[2] ), basename( $workflow_file ) . " must annotate {$uses_match[1]} with a version comment." );
 	}
 }
-// Forward runner_labels/egress_allowlist once the pinned WP Codebox producer declares them;
-// until then forwarding an undeclared input would make the reusable-workflow call invalid.
+// WP Codebox declares runner_labels/egress_allowlist since v0.43.0; Docs Agent forwards both unchanged.
 foreach ( array( 'runner_labels', 'egress_allowlist' ) as $ghes_input ) {
-	if ( isset( $contract['inputs'][ $ghes_input ] ) ) {
-		$assert( '${{ inputs.' . $ghes_input . ' }}' === ( $caller_inputs[ $ghes_input ] ?? null ), "Docs Agent must forward {$ghes_input} to WP Codebox now that the producer declares it." );
-	} else {
-		$assert( ! isset( $caller_inputs[ $ghes_input ] ), "Docs Agent must not forward {$ghes_input} before the pinned WP Codebox producer declares it." );
-		$assert( str_contains( $workflow, '#   ' . $ghes_input . ': ${{ inputs.' . $ghes_input . ' }}' ), "Docs Agent must mark the pending {$ghes_input} forwarding as a follow-up." );
-	}
+	$assert( 'string' === ( $contract['inputs'][ $ghes_input ]['type'] ?? null ) && empty( $contract['inputs'][ $ghes_input ]['required'] ), "WP Codebox must declare {$ghes_input} as an optional string input." );
+	$assert( '${{ inputs.' . $ghes_input . ' }}' === ( $caller_inputs[ $ghes_input ] ?? null ), "Docs Agent must forward {$ghes_input} unchanged to WP Codebox." );
 }
+$assert( '["ubuntu-latest"]' === ( $contract['inputs']['runner_labels']['default'] ?? null ), 'WP Codebox runner_labels default must match the Docs Agent default so omitting it changes nothing.' );
+$assert( '' === ( $contract['inputs']['egress_allowlist']['default'] ?? null ), 'WP Codebox egress_allowlist default must be empty so omitting it changes nothing.' );
+$assert( ! str_contains( $workflow, 'Follow-up (docs-agent#207)' ), 'Docs Agent must drop the pending runner_labels/egress_allowlist follow-up comment.' );
+$assert( str_contains( $producer_workflow, 'runs-on: ${{ fromJSON(inputs.runner_labels) }}' ) && str_contains( $producer_workflow, 'SECEX_EGRESS_RULES' ), 'WP Codebox must apply runner_labels to runs-on and export egress_allowlist as SECEX_EGRESS_RULES.' );
 $readme = (string) file_get_contents( $root . '/README.md' );
 $assert( str_contains( $readme, '## GitHub Enterprise Server' ), 'README must document GitHub Enterprise Server callers.' );
 foreach ( array( '| `runner_labels` | `["ubuntu-latest"]` |', '| `egress_allowlist` | empty |', 'github.com', 'api.github.com', 'codeload.github.com', 'objects.githubusercontent.com', 'registry.npmjs.org', 'downloads.wordpress.org', 'playground.wordpress.net', 'Automattic/wp-codebox' ) as $readme_text ) {

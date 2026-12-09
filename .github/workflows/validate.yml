@@ -17,7 +17,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: Automattic/wp-codebox
-          ref: 470b3743deb3132965f1008cb18f63e8c90d5286
+          ref: 8990a43c39570677186638164c0e883104951d17
           path: .wp-codebox
       - name: Validate Docs Agent
         env:
