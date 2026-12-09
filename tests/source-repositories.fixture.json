@@ -1,0 +1,40 @@
+{
+  "server": "https://github.com",
+  "input": [
+    { "repo": "Automattic/jetpack", "ref": "trunk", "paths": [ "projects/plugins/jetpack/modules/**" ] },
+    { "host": "github.example.com/", "repo": "support/help-center" },
+    { "host": "https://github.com", "repo": "WordPress/gutenberg", "paths": [ "packages/block-editor" ] }
+  ],
+  "expected": [
+    { "host": "https://github.com", "repo": "Automattic/jetpack", "ref": "trunk", "paths": [ "projects/plugins/jetpack/modules/**" ], "label": "Automattic/jetpack" },
+    { "host": "https://github.example.com", "repo": "support/help-center", "ref": "", "paths": [], "label": "github.example.com/support/help-center" },
+    { "host": "https://github.com", "repo": "WordPress/gutenberg", "ref": "", "paths": [ "packages/block-editor" ], "label": "WordPress/gutenberg" }
+  ],
+  "invalid": [
+    { "repo": "Automattic/jetpack" },
+    [ "Automattic/jetpack" ],
+    [ { "repo": "jetpack" } ],
+    [ { "repo": 3 } ],
+    [ { "repo": "Automattic/jetpack", "host": "http://github.example.com" } ],
+    [ { "repo": "Automattic/jetpack", "host": "https://github.example.com/api" } ],
+    [ { "repo": "Automattic/jetpack", "ref": "" } ],
+    [ { "repo": "Automattic/jetpack", "paths": "projects" } ],
+    [ { "repo": "Automattic/jetpack", "paths": [ " " ] } ]
+  ],
+  "tokens": {
+    "input": { "github.example.com": "ghe-token", "https://github.com/": "dotcom-token" },
+    "expected": { "https://github.example.com": "ghe-token", "https://github.com": "dotcom-token" },
+    "invalid": [ [], { "github.example.com": "" }, { "github.example.com": 1 }, { "not a host": "token" } ]
+  },
+  "api_bases": {
+    "https://github.com": "https://api.github.com",
+    "https://github.example.com": "https://github.example.com/api/v3"
+  },
+  "labeled_records": [
+    { "sha": "abc1234def5678900000000000000000000000aa", "date": "2026-12-04T15:30:00Z", "subject": "feat: add sharing button", "repository": "Automattic/jetpack" },
+    { "sha": "abc1234def5678900000000000000000000000aa", "date": "2026-12-04T15:30:00Z", "subject": "feat: add sharing button", "repository": "Automattic/jetpack" },
+    { "sha": "abc1234def5678900000000000000000000000aa", "date": "2026-12-04T15:30:00Z", "subject": "feat: mirrored commit", "repository": "github.example.com/support/help-center" },
+    { "sha": "bcd2345ef01234500000000000000000000000bb", "date": "2026-12-03T08:00:00Z", "subject": "fix: keep RSVP count", "repository": "Automattic/events" }
+  ],
+  "expected_labeled_prompt": "Source changes since these docs last changed (newest first). Check each user-facing change against the docs and update or add coverage where it is missing; changes with no user-visible effect (tests, refactors, CI) need no docs:\n- 2026-12-04 `abc1234` [github.example.com/support/help-center] feat: mirrored commit\n- 2026-12-04 `abc1234` [Automattic/jetpack] feat: add sharing button\n- 2026-12-03 `bcd2345` [Automattic/events] fix: keep RSVP count"
+}

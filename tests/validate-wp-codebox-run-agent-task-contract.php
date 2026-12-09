@@ -463,8 +463,10 @@ foreach ( $runs_on_matches[1] as $runs_on ) {
 }
 $assert( ! str_contains( $workflow, 'runs-on: ubuntu-latest' ), 'Docs Agent must not hard-code ubuntu-latest runners.' );
 $assert( 1 === preg_match( '/^    runs-on: \$\{\{ fromJSON\(inputs\.runner_labels\) \}\}\n    env:\n(?:      #[^\n]*\n)*      SECEX_EGRESS_RULES: \$\{\{ inputs\.egress_allowlist \}\}$/m', $workflow ), 'Docs Agent must export egress_allowlist as job env SECEX_EGRESS_RULES.' );
-$assert( str_contains( $workflow, 'GITHUB_API_URL_VALUE: ${{ github.api_url }}' ) && str_contains( $workflow, '"$GITHUB_API_URL_VALUE/repos/$GITHUB_REPOSITORY_NAME/commits"' ), 'The recent source changes brief must read the API host from github.api_url.' );
-$assert( ! str_contains( $workflow, 'api.github.com' ), 'Docs Agent must not fall back to https://api.github.com.' );
+$assert( str_contains( $workflow, 'GITHUB_API_URL_VALUE: ${{ github.api_url }}' ) && str_contains( $workflow, 'recent_repository_commits "$GITHUB_API_URL_VALUE" "$GITHUB_REPOSITORY_NAME"' ), 'The recent source changes brief must read the calling repository through github.api_url.' );
+// Only an explicit github.com source repository (docs-agent#210) maps to api.github.com; the calling repository never falls back to it.
+$api_mapping_line = "          recent_source_api_filter='if . == \"https://github.com\" then \"https://api.github.com\" else . + \"/api/v3\" end'";
+$assert( str_contains( $workflow, $api_mapping_line ) && ! str_contains( str_replace( $api_mapping_line, '', $workflow ), 'api.github.com' ), 'Docs Agent must not fall back to https://api.github.com.' );
 $assert( str_contains( $workflow, '--arg runUrl "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY_NAME/actions/runs/$GITHUB_RUN_ID_VALUE"' ), 'The PR body workflow-run link must use github.server_url.' );
 $attribution_free_workflow = str_replace( '[Docs Agent](https://github.com/Automattic/docs-agent)', '', $workflow );
 $assert( 0 === preg_match( '#https://github\.com/(?!Automattic/docs-agent\b)#', $attribution_free_workflow ), 'Docs Agent must take every target GitHub web URL from github.server_url; only the public attribution link may name github.com.' );

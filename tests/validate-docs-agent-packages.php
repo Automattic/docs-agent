@@ -313,6 +313,52 @@ foreach ( array(
 	$assert( str_contains( $maintain_docs_workflow, $status_fragment ), $status_message );
 }
 
+/*
+ * Source repositories (docs-agent#210): source_repositories adds read-only
+ * repositories to the recent source changes brief. Hosts normalize to https URLs,
+ * each host uses its own API base and optional SOURCE_READ_TOKENS entry, every
+ * line is labeled with its repository, and source tokens stay in prepare.
+ */
+$source_fixture  = $read_json( $root . '/tests/source-repositories.fixture.json' );
+$source_filter   = $workflow_filter( 'source_repositories_filter' );
+$tokens_filter   = $workflow_filter( 'source_read_tokens_filter' );
+$api_filter      = $workflow_filter( 'recent_source_api_filter' );
+$jq_rejects      = static function ( string $filter, $input, array $args = array() ): bool {
+	$command = 'jq -c';
+	foreach ( $args as $arg_name => $arg_value ) {
+		$command .= ' --arg ' . escapeshellarg( (string) $arg_name ) . ' ' . escapeshellarg( (string) $arg_value );
+	}
+	$process = proc_open( $command . ' ' . escapeshellarg( $filter ), array( 0 => array( 'pipe', 'r' ), 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ), $pipes );
+	fwrite( $pipes[0], (string) json_encode( $input ) );
+	fclose( $pipes[0] );
+	stream_get_contents( $pipes[1] );
+	stream_get_contents( $pipes[2] );
+	fclose( $pipes[1] );
+	fclose( $pipes[2] );
+	return 0 !== proc_close( $process );
+};
+$server_args = array( 'server' => $source_fixture['server'] );
+$assert( $source_fixture['expected'] === $run_jq( $source_filter, $source_fixture['input'], $server_args ), 'source_repositories must normalize host (default github.server_url), ref, paths, and the repository label.' );
+$assert( array() === $run_jq( $source_filter, array(), $server_args ), 'The default empty source_repositories must stay an empty list.' );
+foreach ( $source_fixture['invalid'] as $invalid_index => $invalid_sources ) {
+	$assert( $jq_rejects( $source_filter, $invalid_sources, $server_args ), "Malformed source_repositories fixture #{$invalid_index} must be rejected." );
+}
+$assert( $source_fixture['tokens']['expected'] === $run_jq( $tokens_filter, $source_fixture['tokens']['input'] ), 'SOURCE_READ_TOKENS keys must normalize to https host URLs.' );
+foreach ( $source_fixture['tokens']['invalid'] as $invalid_index => $invalid_tokens ) {
+	$assert( $jq_rejects( $tokens_filter, $invalid_tokens ), "Malformed SOURCE_READ_TOKENS fixture #{$invalid_index} must be rejected." );
+}
+foreach ( $source_fixture['api_bases'] as $source_host => $expected_api ) {
+	$assert( $expected_api === $run_jq( $api_filter, (string) $source_host ), "Source host {$source_host} must use API base {$expected_api}." );
+}
+$labeled_records = $run_jq( $merge_filter, $source_fixture['labeled_records'], array( 'since' => '', 'cap' => '40' ) )['changes'];
+$assert( 3 === count( $labeled_records ), 'The brief must dedupe commits per repository, keeping equal SHAs from different repositories.' );
+$assert( $source_fixture['expected_labeled_prompt'] === $run_jq( $render_filter, $labeled_records, $docs_basis_args ), 'Each brief line from a source repository must carry its repository label.' );
+$assert( str_contains( $maintain_docs_workflow, 'INPUT_SOURCE_REPOSITORIES: ${{ inputs.source_repositories }}' ) && 1 === preg_match( '/^      source_repositories:\n(?:        .*\n)*?        default: "\[\]"$/m', $maintain_docs_workflow ), 'source_repositories must be an optional input that defaults to [] and reaches prepare.' );
+$assert( 1 === preg_match( '/      SOURCE_READ_TOKENS:\n(?:        .*\n)*?        required: false/m', $maintain_docs_workflow ), 'SOURCE_READ_TOKENS must be an optional reusable-workflow secret.' );
+$assert( 1 === substr_count( $maintain_docs_workflow, 'secrets.SOURCE_READ_TOKENS' ) && strpos( $maintain_docs_workflow, 'secrets.SOURCE_READ_TOKENS' ) < strpos( $maintain_docs_workflow, '  run-agent:' ), 'SOURCE_READ_TOKENS must reach only the prepare step, never the agent or publication job.' );
+$assert( str_contains( $maintain_docs_workflow, 'completion_prompt="$completion_prompt"$\'\n\n\'"$source_repositories_prompt"' ), 'Source repositories must be named by owner/repo in the completion prompt.' );
+$assert( str_contains( (string) file_get_contents( $root . '/README.md' ), '| `source_repositories` | `[]` |' ), 'README inputs table must document source_repositories.' );
+
 $workflow_readme = (string) file_get_contents( $root . '/.github/workflows/README.md' );
 foreach ( array( 'Docs Agent Runner Recipe', 'portable recipe', 'Docs Agent owns the native package' ) as $migration_note_text ) {
 	$assert( str_contains( $workflow_readme, $migration_note_text ), "Workflow README missing agent runtime note: {$migration_note_text}" );
