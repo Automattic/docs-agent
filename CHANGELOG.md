@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file. Entries are
 - `maintain-docs.yml` accepts `source_repositories` (JSON array of `{host?, repo, ref?, paths?}`) and the optional `SOURCE_READ_TOKENS` secret (JSON map of host to token). Maintenance runs add the commits from those repositories to the recent source changes brief, each line labeled with its repository, and name them in the completion prompt for read-only access. Source tokens stay in `prepare` ([docs-agent#210](https://github.com/Automattic/docs-agent/issues/210)).
 
 ### Changed
+- WP Codebox pin moves from v0.43.0 to v0.43.1 (`7fe680cde2f8a3bf183718358c513cfcee6585b9`). The runner workspace publisher now reuses an open PR from an earlier `-<sha12>` fresh-branch publication when the stable `docs_branch` exists without an open PR, so nightly runs update one docs PR instead of opening a new one each run ([wp-codebox#2659](https://github.com/Automattic/wp-codebox/issues/2659)).
 - WP Codebox pin moves from v0.37.0 to v0.43.0 (`8990a43c39570677186638164c0e883104951d17`). `maintain-docs.yml` now forwards `runner_labels` and `egress_allowlist` to WP Codebox `run-agent-task.yml`, so the WP Codebox job runs on the caller's runners with the caller's egress allowlist ([docs-agent#207](https://github.com/Automattic/docs-agent/issues/207)). v0.43.0 also pins its own actions to full SHAs and uses `actions/upload-artifact` v3.2.2-node20 on GHES.
 
 ## [0.3.0] - 2026-06-22
