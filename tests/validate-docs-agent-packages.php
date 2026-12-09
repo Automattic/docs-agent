@@ -215,7 +215,7 @@ foreach ( array( 'basis=input', 'basis=docs_last_changed', 'basis=fallback_30_da
 	$assert( str_contains( $maintain_docs_workflow, $basis_assignment ), "The brief must record the window basis: {$basis_assignment}." );
 }
 $assert( str_contains( $maintain_docs_workflow, 'RECENT_SOURCE_CHANGES_TOKEN: ${{ github.token }}' ), 'The recent source changes brief must use the job github.token.' );
-$assert( str_contains( $maintain_docs_workflow, 'if [ "$RUN_KIND" = maintenance ]; then' ), 'The recent source changes brief must run only for maintenance.' );
+$assert( str_contains( $maintain_docs_workflow, 'if [ "$RUN_KIND" = maintenance ] && [ "$has_live_source_delta" = true ]; then' ), 'The recent source changes brief must run only for maintenance with live source delta entries.' );
 $assert( str_contains( $maintain_docs_workflow, "::warning::Could not build the recent source changes brief" ) && str_contains( $maintain_docs_workflow, 'recent_source_changes=null' ), 'An API failure must warn and continue without the brief.' );
 $assert( str_contains( $maintain_docs_workflow, 'completion_prompt="$completion_prompt"$\'\n\n\'"$recent_changes_prompt"' ), 'The recent source changes section must follow the completion prompt.' );
 $recipe_recent_fragment = 'successRequiresPr:$successRequiresPr} + (if $recentSourceChanges == null then {} else {recentSourceChanges:$recentSourceChanges,recentSourceChangesSince:$recentSourceChangesSince,recentSourceChangesFiltered:$recentSourceChangesFiltered} end)';
@@ -241,6 +241,77 @@ $assert( is_int( $example['runner']['recentSourceChangesFiltered'] ?? null ), 'T
 $example_since = $example['runner']['recentSourceChangesSince'] ?? null;
 $assert( is_array( $example_since ) && array( 'date', 'basis' ) === array_keys( $example_since ) && in_array( $example_since['basis'], array( 'docs_last_changed', 'fallback_30_days', 'input' ), true ), 'The maintenance recipe example must show runner.recentSourceChangesSince with date and basis.' );
 $assert( str_contains( (string) file_get_contents( $root . '/README.md' ), '| `recent_changes_since` | empty |' ), 'README inputs table must document recent_changes_since.' );
+
+/*
+ * Source delta status (docs-agent#209). Each case runs the workflow's own jq
+ * filters: validation accepts an optional status (live default, pending,
+ * withdrawn) and string status_reason, and partitioning sends only live entries
+ * to the agent, lists pending entries as "Waiting to ship", and counts all three.
+ * A maintenance delta with no live entries records a skipped run.
+ */
+$status_validate_filter  = $workflow_filter( 'source_delta_validate_filter' );
+$status_partition_filter = $workflow_filter( 'source_delta_partition_filter' );
+$waiting_items_filter    = $workflow_filter( 'waiting_to_ship_items_filter' );
+$jq_accepts              = static function ( string $filter, array $input ): bool {
+	$process = proc_open( 'jq -c ' . escapeshellarg( $filter ), array( 0 => array( 'pipe', 'r' ), 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ), $pipes );
+	fwrite( $pipes[0], (string) json_encode( $input, JSON_THROW_ON_ERROR ) );
+	fclose( $pipes[0] );
+	stream_get_contents( $pipes[1] );
+	stream_get_contents( $pipes[2] );
+	fclose( $pipes[1] );
+	fclose( $pipes[2] );
+	return 0 === proc_close( $process );
+};
+$delta_entry = static fn( string $id, array $extra = array() ): array => array_merge( array( 'id' => $id, 'source_refs' => array( "src/{$id}.php" ), 'requires_documentation_change' => false ), $extra );
+$status_cases = array(
+	'legacy entries without status are live' => array(
+		'delta'    => array( $delta_entry( 'a' ), $delta_entry( 'b', array( 'requires_documentation_change' => true ) ) ),
+		'live'     => array( 'a', 'b' ),
+		'counts'   => array( 'live' => 2, 'pending' => 0, 'withdrawn' => 0 ),
+		'waiting'  => '',
+	),
+	'explicit live, pending with reason, withdrawn' => array(
+		'delta'    => array( $delta_entry( 'shipped', array( 'status' => 'live' ) ), $delta_entry( 'flagged', array( 'status' => 'pending', 'status_reason' => 'Behind the new-editor feature flag.', 'requires_documentation_change' => true ) ), $delta_entry( 'reverted', array( 'status' => 'withdrawn', 'status_reason' => 'Reverted in #42.' ) ) ),
+		'live'     => array( 'shipped' ),
+		'counts'   => array( 'live' => 1, 'pending' => 1, 'withdrawn' => 1 ),
+		'waiting'  => '- `flagged`: Behind the new-editor feature flag.',
+	),
+	'only pending and withdrawn is a skipped run' => array(
+		'delta'    => array( $delta_entry( 'train', array( 'status' => 'pending' ) ), $delta_entry( 'deploy', array( 'status' => 'pending', 'status_reason' => 'Waiting for the Thursday deploy.' ) ), $delta_entry( 'gone', array( 'status' => 'withdrawn' ) ) ),
+		'live'     => array(),
+		'counts'   => array( 'live' => 0, 'pending' => 2, 'withdrawn' => 1 ),
+		'waiting'  => "- `train`\n- `deploy`: Waiting for the Thursday deploy.",
+	),
+	'unknown status is rejected' => array( 'delta' => array( $delta_entry( 'a', array( 'status' => 'shipped' ) ) ), 'reject' => true ),
+	'null status is rejected' => array( 'delta' => array( $delta_entry( 'a', array( 'status' => null ) ) ), 'reject' => true ),
+	'non-string status_reason is rejected' => array( 'delta' => array( $delta_entry( 'a', array( 'status' => 'pending', 'status_reason' => 7 ) ) ), 'reject' => true ),
+	'duplicate ids across statuses are rejected' => array( 'delta' => array( $delta_entry( 'a' ), $delta_entry( 'a', array( 'status' => 'pending' ) ) ), 'reject' => true ),
+);
+foreach ( $status_cases as $case_name => $case ) {
+	if ( ! empty( $case['reject'] ) ) {
+		$assert( ! $jq_accepts( $status_validate_filter, $case['delta'] ), "source_delta status case '{$case_name}' must fail validation." );
+		continue;
+	}
+	$validated = $run_jq( $status_validate_filter, $case['delta'] );
+	$assert( $case['delta'] === $validated, "source_delta status case '{$case_name}' must pass validation unchanged." );
+	$partition = $run_jq( $status_partition_filter, $validated );
+	$assert( $case['live'] === array_column( $partition['live'], 'id' ), "source_delta status case '{$case_name}' must send only live entries to the agent." );
+	$assert( $case['counts'] === $partition['counts'], "source_delta status case '{$case_name}' must count entries by status." );
+	$assert( $case['waiting'] === $run_jq( $waiting_items_filter, $partition['pending'] ), "source_delta status case '{$case_name}' must list pending entries with their reasons as Waiting to ship." );
+	$assert( array() === array_filter( $partition['pending'], static fn( array $entry ): bool => in_array( $entry['id'], $case['live'], true ) ), "source_delta status case '{$case_name}' must keep pending entries out of the live delta." );
+}
+foreach ( array(
+	'source_delta_input="$(printf \'%s\' "$INPUT_SOURCE_DELTA" | jq -c "$source_delta_validate_filter")"' => 'prepare must validate the caller source_delta with the status-aware filter.',
+	'source_delta="$(printf \'%s\' "$source_delta_partition" | jq -c \'.live\')"' => 'Only live entries may become the agent, recipe, brief, and completion-validator delta.',
+	'has_live_source_delta=false' => 'A maintenance delta with no live entries must be detected.',
+	"run_agent: \${{ inputs.run_agent && needs.prepare.outputs.has_live_source_delta == 'true' }}" => 'A maintenance delta with no live entries must record a skipped run the same way run_agent: false does.',
+	'completion_prompt="$completion_prompt"$\'\n\n\'"Waiting to ship:' => 'Pending entries must be listed as Waiting to ship in the prompt.',
+	'"\n### Waiting to ship\n\n' => 'Pending entries must be listed as Waiting to ship in the pull request body.',
+	'sourceDelta:$sourceDelta,sourceDeltaPending:$sourceDeltaPending,sourceDeltaStatusCounts:$sourceDeltaStatusCounts' => 'The recipe must record pending entries and counts by status.',
+	'value: ${{ jobs.prepare.outputs.source_delta_status_counts }}' => 'maintain-docs.yml must expose counts by status as a workflow output.',
+) as $status_fragment => $status_message ) {
+	$assert( str_contains( $maintain_docs_workflow, $status_fragment ), $status_message );
+}
 
 $workflow_readme = (string) file_get_contents( $root . '/.github/workflows/README.md' );
 foreach ( array( 'Docs Agent Runner Recipe', 'portable recipe', 'Docs Agent owns the native package' ) as $migration_note_text ) {

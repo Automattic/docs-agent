@@ -105,7 +105,7 @@ The consumer API is product-level. Consumer repositories configure the documenta
 | `writable_paths` | `README.md,docs/**` | Comma-separated allowlist of paths Docs Agent may edit. |
 | `context_repositories` | `[]` | JSON array of read-only evidence repositories with `alias`, `repository`, and optional `revision`. They are authorized for native GitHub reads and remain outside the writable workspace. |
 | `bootstrap_contract` | `{}` | Positive bootstrap criteria: `required_paths`, `required_globs`, `entry_points`, and `forbidden_phrases`. Bootstrap calls must provide at least one path, glob, or entry point criterion. |
-| `source_delta` | `[]` | Caller-bounded deltas with unique `id`, non-empty `source_refs`, and `requires_documentation_change`. Maintenance calls must override the empty default with at least one item; bootstrap may use its positive bootstrap contract and inventory mode instead. |
+| `source_delta` | `[]` | Caller-bounded deltas with unique `id`, non-empty `source_refs`, `requires_documentation_change`, and optional `status` (`live` default, `pending`, or `withdrawn`) and `status_reason` string. Only `live` entries are documented; see [Pending Source Changes](#pending-source-changes). Maintenance calls must override the empty default with at least one item; bootstrap may use its positive bootstrap contract and inventory mode instead. |
 | `verification_commands` | `[]` | JSON array of canonical runner verification commands executed in the target workspace. |
 | `drift_checks` | `[]` | JSON array of canonical runner drift checks executed after verification. |
 | `prompt` | empty | Optional additional maintenance instruction. |
@@ -137,6 +137,24 @@ source_delta: >-
   [{"id":"runtime-contract","source_refs":["src/runtime/**","tests/runtime/**"],"requires_documentation_change":false}]
 ```
 
+### Pending Source Changes
+
+A merged change is not always visible to users yet: it can wait for a deploy, a release train, or a feature flag ([docs-agent#209](https://github.com/Automattic/docs-agent/issues/209)). The caller works out each entry's status in its own preflight job and sets it on the `source_delta` entry, so release logic specific to a product stays out of Docs Agent:
+
+```yaml
+source_delta: >-
+  [{"id":"checkout-redesign","source_refs":["src/checkout/**"],"requires_documentation_change":true},
+   {"id":"new-editor","source_refs":["src/editor/**"],"requires_documentation_change":true,"status":"pending","status_reason":"Behind the new-editor feature flag."},
+   {"id":"old-export","source_refs":["src/export/**"],"requires_documentation_change":false,"status":"withdrawn","status_reason":"Reverted in #412."}]
+```
+
+- `status` is optional and defaults to `live`. Any value other than `live`, `pending`, or `withdrawn`, or a `status_reason` that is not a string, fails `prepare`.
+- Only `live` entries reach the agent's source delta, the recent source changes brief, the completion validator, and `runner.sourceDelta`.
+- `pending` entries never cause edits. They are listed with their reasons under "Waiting to ship" in the prompt and the pull request body, and recorded as `runner.sourceDeltaPending`.
+- `withdrawn` entries are dropped and only counted.
+- Counts by status are recorded as `runner.sourceDeltaStatusCounts` and exposed as the `source_delta_status_counts` workflow output, for example `{"live":1,"pending":1,"withdrawn":1}`.
+- A maintenance run with no `live` entries records a deterministic skipped run, the same as `run_agent: false`: WP Codebox returns `job_status: skipped` without booting the agent runtime.
+
 ## Review Artifacts
 
 Docs Agent declares the review artifacts it expects the runner to materialize as typed artifacts:
@@ -160,7 +178,7 @@ The workflow result records the runner-workspace apply outcome as `workspace_app
 
 Docs Agent owns native package selection, lane, artifact, prompt, and workspace mapping. The completion command downloads its validator from the independent immutable `DOCS_AGENT_COMPLETION_CONTRACT_REVISION`; native package descriptors remain pinned by `DOCS_AGENT_PACKAGE_REVISION`. Execution, credentials, AI provider selection, sandboxing, and publication are runner-owned concerns outside this repository.
 
-Portable recipe fields include `docsAgent`, `runner.contextRepositories`, `runner.bootstrapContract`, `runner.sourceDelta`, `runner.writablePaths`, caller-owned `runner.validationDependencies`, artifacts, verification commands, drift checks, and review output mapping suggestions.
+Portable recipe fields include `docsAgent`, `runner.contextRepositories`, `runner.bootstrapContract`, `runner.sourceDelta` (live entries only), `runner.sourceDeltaPending`, `runner.sourceDeltaStatusCounts`, `runner.writablePaths`, caller-owned `runner.validationDependencies`, artifacts, verification commands, drift checks, and review output mapping suggestions.
 
 ## Strengthened Success Semantics
 
@@ -193,7 +211,7 @@ Docs Agent opens or updates one canonical PR for the configured branch.
 - The PR title and commit message say what the run did: `docs(<scope>): <lane> docs <run_kind>`, for example `docs(extrachill-shop): user docs maintenance`, where `<scope>` is `docs_scope` (default: the repository name). Skills runs use `docs(<scope>): skills <run_kind>`. The body links the workflow run and lists the writable paths and source-delta IDs. WP Codebox appends the list of changed files, and the body asks for human review before merge.
 - If the canonical PR is already open and its branch descends from the current base, later runs append to the same branch and PR instead of creating duplicates. If that branch has fallen behind the base, publication fails until the PR is rebased. If the branch exists without an open PR, WP Codebox publishes to a fresh `<branch>-<base-sha-12>` branch.
 - `validation_dependencies` is an optional caller-owned reusable-workflow input. It is passed through the portable recipe and runs before verification commands when a live runner execution needs setup.
-- `job_status`, `transcript_summary`, `credential_mode`, `success_requires_pr`, `validation_dependencies`, and bounded `projected_outputs_json` are exposed as reusable workflow outputs. A `run_agent: false` call returns `job_status: skipped`; a `dry_run: true` call validates without starting a model run. `OPENAI_API_KEY` is only required for a live OpenAI run and is never included in recipes, workflow outputs, or artifacts. Bootstrap lanes require a published pull request and its projected URL for success. Maintenance lanes allow a bounded no-change result by default; set `require_pr: true` when an acceptance or remediation run must fail without a valid target-repository PR. Runtime typed artifact declarations remain optional, while the completion post-command artifact is mandatory and exposed through WP Codebox declared-artifact staging. Raw engine data is not exposed as a workflow output or uploaded reviewer artifact.
+- `job_status`, `transcript_summary`, `credential_mode`, `success_requires_pr`, `validation_dependencies`, `source_delta_status_counts`, and bounded `projected_outputs_json` are exposed as reusable workflow outputs. A `run_agent: false` call, or a maintenance call whose `source_delta` has no `live` entries, returns `job_status: skipped`; a `dry_run: true` call validates without starting a model run. `OPENAI_API_KEY` is only required for a live OpenAI run and is never included in recipes, workflow outputs, or artifacts. Bootstrap lanes require a published pull request and its projected URL for success. Maintenance lanes allow a bounded no-change result by default; set `require_pr: true` when an acceptance or remediation run must fail without a valid target-repository PR. Runtime typed artifact declarations remain optional, while the completion post-command artifact is mandatory and exposed through WP Codebox declared-artifact staging. Raw engine data is not exposed as a workflow output or uploaded reviewer artifact.
 
 ## Quality Bar
 
