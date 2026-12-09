@@ -93,6 +93,14 @@ env:
         description: 'Optional JSON read-only product site {blueprint, plugins, start_url, login_role}, forwarded unchanged to WP Codebox. When set, the agent can call product_page_view to check real screens. Empty leaves behavior unchanged.'
         type: string
         default: ""
+      runner_labels:
+        description: 'JSON array string of runner labels for every job, such as ["self-hosted","linux"] on GitHub Enterprise Server. Defaults to ["ubuntu-latest"].'
+        type: string
+        default: '["ubuntu-latest"]'
+      egress_allowlist:
+        description: Comma-separated outbound host allowlist for runners that enforce deny-by-default egress. Exported as SECEX_EGRESS_RULES when non-empty. Empty leaves behavior unchanged.
+        type: string
+        default: ""
     secrets:
       OPENAI_API_KEY:
         description: Optional OpenAI credential used for live Docs Agent runs.
@@ -138,7 +146,10 @@ env:
 jobs:
   prepare:
     name: Prepare Docs Agent Recipe
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runner_labels) }}
+    env:
+      # Deny-by-default egress runners read this allowlist; empty for callers that omit egress_allowlist.
+      SECEX_EGRESS_RULES: ${{ inputs.egress_allowlist }}
     outputs:
       job_status: prepared
       recipe_json: ${{ steps.config.outputs.recipe_json }}
@@ -321,6 +332,8 @@ jobs:
           recent_changes_render_filter='(if $basis == "input" then "since " + $since[0:10] else "since these docs last changed" end) as $window | if length == 0 then "No source changes " + $window + "." else "Source changes " + $window + " (newest first). Check each user-facing change against the docs and update or add coverage where it is missing; changes with no user-visible effect (tests, refactors, CI) need no docs:\n" + (map("- " + .date[0:10] + " `" + .sha[0:7] + "` " + .subject) | join("\n")) end'
           recent_github_commits() {
             local path="$1" per_page="$2" since="${3:-}"
+            # The API host comes from the runner context (github.api_url) so GHES runs read their own instance.
+            if [ -z "$GITHUB_API_URL_VALUE" ]; then return 1; fi
             local -a args=(--data-urlencode "sha=$INPUT_BASE_REF" --data-urlencode "per_page=$per_page")
             if [ -n "$path" ]; then args+=(--data-urlencode "path=$path"); fi
             if [ -n "$since" ]; then args+=(--data-urlencode "since=$since"); fi
@@ -328,7 +341,7 @@ jobs:
               -H 'Accept: application/vnd.github+json' \
               -H 'X-GitHub-Api-Version: 2022-11-28' \
               -H "Authorization: Bearer $RECENT_SOURCE_CHANGES_TOKEN" \
-              "${GITHUB_API_URL_VALUE:-https://api.github.com}/repos/$GITHUB_REPOSITORY_NAME/commits" \
+              "$GITHUB_API_URL_VALUE/repos/$GITHUB_REPOSITORY_NAME/commits" \
               "${args[@]}"
           }
           recent_changes_cap=40
@@ -448,12 +461,13 @@ jobs:
           ')"
 
           runner_workspace="$(jq -cn \
+            --arg serverUrl "$GITHUB_SERVER_URL" \
             --arg repo "$GITHUB_REPOSITORY_NAME" \
             --arg branch "$INPUT_DOCS_BRANCH" \
             --arg baseRef "$INPUT_BASE_REF" \
             --arg title "$pr_title" \
             --arg body "$pr_body" \
-            '{enabled:true,repo:$repo,clone_url:("https://github.com/" + $repo + ".git"),branch:$branch,base:$baseRef,from:("origin/" + $baseRef),title:$title,commit_message:$title,body:$body}')"
+            '{enabled:true,repo:$repo,clone_url:($serverUrl + "/" + $repo + ".git"),branch:$branch,base:$baseRef,from:("origin/" + $baseRef),title:$title,commit_message:$title,body:$body}')"
           expected_artifacts="$(printf '%s' "$artifact_declarations" | jq -c 'map(.name)')"
           output_projections="$(jq -cn --arg path 'metadata.runner_workspace_publication.pull_request.url' --argjson required "$success_requires_pr" '{docs_agent_publication:{path:$path,required:$required}}')"
           if ! printf '%s' "$DOCS_AGENT_COMPLETION_CONTRACT_REVISION" | grep -Eq '^[0-9a-fA-F]{40}$'; then
@@ -495,7 +509,12 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
-    uses: Automattic/wp-codebox/.github/workflows/run-agent-task.yml@470b3743deb3132965f1008cb18f63e8c90d5286
+    # Follow-up (docs-agent#207): forward runner_labels and egress_allowlist to WP Codebox once
+    # the pinned run-agent-task.yml declares them. Reusable-workflow calls reject undeclared
+    # inputs, so forwarding them to this v0.37.0 pin would make the workflow invalid.
+    #   runner_labels: ${{ inputs.runner_labels }}
+    #   egress_allowlist: ${{ inputs.egress_allowlist }}
+    uses: Automattic/wp-codebox/.github/workflows/run-agent-task.yml@470b3743deb3132965f1008cb18f63e8c90d5286 # v0.37.0
     with:
       wp_codebox_release_ref: v0.37.0
       wp_codebox_workflow_ref: 470b3743deb3132965f1008cb18f63e8c90d5286

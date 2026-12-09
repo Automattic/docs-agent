@@ -116,6 +116,8 @@ The consumer API is product-level. Consumer repositories configure the documenta
 | `time_budget_ms` | `1800000` | Agent run time budget in milliseconds. |
 | `recent_changes_since` | empty | Optional start of the maintenance recent source changes brief: an ISO 8601 date (`2026-11-01`), a UTC datetime (`2026-11-01T00:00:00Z`), or a day count such as `30d`. Use it to backfill features that shipped before the last docs edit; it raises the brief cap from 40 to 80 commits. Any other value fails `prepare`. Empty keeps the docs-last-changed window. |
 | `product_site` | empty | Optional JSON read-only product site (`blueprint`, `plugins`, `start_url`, `login_role`; plugin paths relative to the target workspace), forwarded unchanged to WP Codebox. Set it for user-facing docs so the agent can call `product_page_view` to check real screens; empty leaves behavior unchanged. |
+| `runner_labels` | `["ubuntu-latest"]` | JSON array string of runner labels. It sets `runs-on` for every Docs Agent job through `fromJSON`. Set it to self-hosted labels on GitHub Enterprise Server, which has no GitHub-hosted runners. See [GitHub Enterprise Server](#github-enterprise-server) for WP Codebox forwarding. |
+| `egress_allowlist` | empty | Comma-separated outbound host allowlist for runners that enforce deny-by-default egress. Exported as the job env `SECEX_EGRESS_RULES`. Empty leaves behavior unchanged. |
 
 `verification_commands` and `drift_checks` are executable caller inputs. Docs Agent appends its own completion-contract check as a separate drift entry after them. The target repository remains the only writable PR boundary.
 
@@ -284,6 +286,38 @@ Direct consumers of the removed legacy `manifest.json`, `flows/`, `pipelines/`, 
 Consumer repositories call `.github/workflows/maintain-docs.yml`. The workflow accepts the product-level inputs above, selects the matching native package, and invokes the native runner contract. The runner publishes or updates the configured Docs Agent pull request when files change.
 
 Maintainers invoke `maintain-docs.yml` from a consumer workflow to run the native reusable workflow contract.
+
+## GitHub Enterprise Server
+
+A repository on GitHub Enterprise Server (GHES) can call Docs Agent from its own Actions ([#207](https://github.com/Automattic/docs-agent/issues/207)). GHES cannot call a reusable workflow that lives on another instance, so the caller needs both workflows on its own instance:
+
+1. Mirror this repository and `Automattic/wp-codebox` onto the GHES instance at pinned commit SHAs. `maintain-docs.yml` calls `Automattic/wp-codebox/.github/workflows/run-agent-task.yml@<sha>` by owner and name, so the WP Codebox mirror must keep the `Automattic/wp-codebox` path, and it must contain the commit that `maintain-docs.yml` pins.
+2. Call the mirrored `maintain-docs.yml` at a full commit SHA. GHES instances that enforce SHA pinning fail at startup on tag or branch refs, and every `uses:` in this repository is SHA-pinned for the same reason.
+3. Set `runner_labels` to the instance's self-hosted runner labels and `egress_allowlist` to the hosts the run needs.
+
+```yaml
+jobs:
+  docs-agent:
+    uses: <mirror-owner>/docs-agent/.github/workflows/maintain-docs.yml@<full-commit-sha>
+    with:
+      runner_labels: '["self-hosted","linux"]'
+      egress_allowlist: ghes.example.com,github.com,api.github.com,codeload.github.com,objects.githubusercontent.com,raw.githubusercontent.com,api.openai.com,registry.npmjs.org,downloads.wordpress.org,playground.wordpress.net
+      # ...the usual audience, source_delta, and secrets
+```
+
+A run on a deny-by-default runner needs outbound access to:
+
+- the target GitHub host (the GHES instance, from `github.server_url` and `github.api_url`)
+- `github.com`, `api.github.com`, `codeload.github.com`, and `objects.githubusercontent.com`, for the public Docs Agent packages, runtime sources, and WP Codebox release assets
+- `raw.githubusercontent.com`, for the pinned Docs Agent completion validator
+- the model provider API, such as `api.openai.com`
+- `registry.npmjs.org`
+- `downloads.wordpress.org`, for the checksum-pinned provider plugin
+- `playground.wordpress.net`
+
+All target-repository URLs come from the runner context: the recent source changes brief reads `github.api_url`, and the publication `clone_url` and workflow-run link use `github.server_url`. On github.com both resolve to the same hosts as before, so existing callers that omit the new inputs see no change.
+
+WP Codebox gains matching `runner_labels` and `egress_allowlist` inputs in a parallel change. A reusable-workflow call rejects inputs the called workflow does not declare, so `maintain-docs.yml` forwards both only after its WP Codebox pin moves to a release that declares them. Until then they apply to the `prepare` job, and the WP Codebox `run-agent` job still runs on `ubuntu-latest`.
 
 ## Review The Output PR
 
