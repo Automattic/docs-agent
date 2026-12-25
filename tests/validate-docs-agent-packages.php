@@ -88,6 +88,14 @@ $assert( str_contains( $maintain_docs_workflow, 'validate-docs-agent-completion.
 $completion_contract_revision = 'b136f9bc84e6f0ad9d5d0d5cdbb3df9c62e382e2';
 $assert( str_contains( $maintain_docs_workflow, 'DOCS_AGENT_COMPLETION_CONTRACT_REVISION: ' . $completion_contract_revision ), 'maintain-docs.yml must pin the completion validator to its immutable implementation commit.' );
 $assert( str_contains( $maintain_docs_workflow, 'Automattic/docs-agent/$DOCS_AGENT_COMPLETION_CONTRACT_REVISION/scripts/validate-docs-agent-completion.php' ), 'maintain-docs.yml must fetch the validator independently of native package provenance.' );
+$assert( str_contains( $maintain_docs_workflow, "completion_command=\"curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-max-time 120 --max-time 30 '\$contract_url' --output .codebox/validate-docs-agent-completion.php && php .codebox/validate-docs-agent-completion.php " ), 'The completion validator download must retry transient failures within bounds and run the validator only after it succeeds.' );
+preg_match_all( '/^\s*(?:completion_command=")?curl .*$/m', $maintain_docs_workflow, $curl_commands );
+$assert( 2 === count( $curl_commands[0] ), 'maintain-docs.yml must contain exactly the two known curl commands.' );
+foreach ( $curl_commands[0] as $curl_command ) {
+	foreach ( array( '--fail', '--retry', '--retry-max-time', '--max-time' ) as $flag ) {
+		$assert( 1 === preg_match( '/ ' . $flag . '(?= )/', $curl_command ), "Every maintain-docs.yml curl command must set {$flag}." );
+	}
+}
 $historical_validator = shell_exec( 'git -C ' . escapeshellarg( $root ) . ' show ' . escapeshellarg( $completion_contract_revision . ':scripts/validate-docs-agent-completion.php' ) );
 $assert( is_string( $historical_validator ) && $historical_validator === file_get_contents( $root . '/scripts/validate-docs-agent-completion.php' ), 'The pinned completion validator revision must contain the current validator bytes.' );
 $assert( str_contains( $maintain_docs_workflow, '$caller + [$completion]' ), 'maintain-docs.yml must keep caller drift checks separate from the completion check.' );

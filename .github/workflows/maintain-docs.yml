@@ -393,7 +393,8 @@ jobs:
             if [ -n "$path" ]; then args+=(--data-urlencode "path=$path"); fi
             if [ -n "$since" ]; then args+=(--data-urlencode "since=$since"); fi
             if [ -n "$token" ]; then auth=(-H "Authorization: Bearer $token"); fi
-            curl --fail --silent --show-error --location --max-time 30 --get \
+            # Retries transient failures only; permanent 4xx responses fail at once.
+            curl --fail --silent --show-error --location --retry 3 --retry-connrefused --retry-max-time 60 --max-time 30 --get \
               -H 'Accept: application/vnd.github+json' \
               -H 'X-GitHub-Api-Version: 2022-11-28' \
               "${auth[@]}" \
@@ -563,7 +564,8 @@ jobs:
           bootstrap_contract_b64="$(printf '%s' "$bootstrap_contract" | base64 -w0)"
           source_delta_b64="$(printf '%s' "$source_delta" | base64 -w0)"
           completion_artifact_path="docs-agent-completion-report.json"
-          completion_command="curl --fail --silent --show-error '$contract_url' --output .codebox/validate-docs-agent-completion.php && php .codebox/validate-docs-agent-completion.php --workspace . --lane '$AUDIENCE' --run-kind '$RUN_KIND' --writable-paths '$INPUT_WRITABLE_PATHS' --bootstrap-contract-b64 '$bootstrap_contract_b64' --source-delta-b64 '$source_delta_b64' --artifact-path '$completion_artifact_path'"
+          # Retry transient download failures so one 5xx does not discard a finished run (docs-agent#220).
+          completion_command="curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-max-time 120 --max-time 30 '$contract_url' --output .codebox/validate-docs-agent-completion.php && php .codebox/validate-docs-agent-completion.php --workspace . --lane '$AUDIENCE' --run-kind '$RUN_KIND' --writable-paths '$INPUT_WRITABLE_PATHS' --bootstrap-contract-b64 '$bootstrap_contract_b64' --source-delta-b64 '$source_delta_b64' --artifact-path '$completion_artifact_path'"
           completion_check="$(jq -cn --arg command "$completion_command" --arg path "$completion_artifact_path" '{command:$command,description:"Validate Docs Agent completion report against the actual workspace diff",artifact:{name:"docs_agent_completion_report",type:"DocsAgentCompletionReport",path:$path}}')"
           effective_drift_checks="$(jq -cn --argjson caller "$drift_checks" --argjson completion "$completion_check" '$caller + [$completion]')"
           allowed_repos="$(printf '%s' "$context_repositories" | jq -c --arg target "$GITHUB_REPOSITORY_NAME" '([$target] + map(.repository)) | unique')"
