@@ -45,9 +45,9 @@ $assert( 'OWNER/REPO' === ( $example['targetRepository'] ?? null ), 'Example con
 $assert( 'docs-agent/runner-recipe/v1' === ( $recipe['schema'] ?? null ), 'Runner recipe must use the portable Docs Agent runner recipe schema.' );
 $expected_package_source = array(
 	'repository' => 'Automattic/docs-agent',
-	'revision'   => '4468e0412df5a37c167bd83c24a0ad83ace08197',
+	'revision'   => 'a31488ba19c6f80f06acc0a88010aa426754f5c6',
 	'path'       => 'bundles/technical-docs-agent/native/technical-docs-maintenance-agent.agent.json',
-	'digest'     => 'sha256-bytes-v1:1960cf3ec0420231d5a65e7bc1f244f3ec0844c7371a9e77b1a5458b80224c41',
+	'digest'     => 'sha256-bytes-v1:0dd3d51361a6eb40c64621b67df6a20df7591ea70f0f12e4bb11fab50a0bfee1',
 );
 foreach ( array( $recipe, $example ) as $runner_recipe ) {
 	$assert( $expected_package_source === ( $runner_recipe['docsAgent']['externalPackageSource'] ?? null ), 'Runner recipes must use the immutable Docs Agent package source.' );
@@ -516,6 +516,9 @@ foreach ( $native_spec['agents'] ?? array() as $native_file => $native_assertion
 	$instructions = strtolower( (string) $config['instructions'] );
 	foreach ( $native_assertions['instructions_must_contain'] ?? array() as $required_phrase ) {
 		$assert( str_contains( $instructions, strtolower( (string) $required_phrase ) ), "Native package {$native_file} instructions missing required text: {$required_phrase}" );
+	}
+	foreach ( $native_assertions['instructions_must_not_contain'] ?? array() as $forbidden_phrase ) {
+		$assert( ! str_contains( $instructions, strtolower( (string) $forbidden_phrase ) ), "Native package {$native_file} instructions contain forbidden text: {$forbidden_phrase}" );
 	}
 
 	// Maintenance must not strip accurate content (docs-agent#190): it keeps
