@@ -517,6 +517,9 @@ foreach ( $native_spec['agents'] ?? array() as $native_file => $native_assertion
 	foreach ( $native_assertions['instructions_must_contain'] ?? array() as $required_phrase ) {
 		$assert( str_contains( $instructions, strtolower( (string) $required_phrase ) ), "Native package {$native_file} instructions missing required text: {$required_phrase}" );
 	}
+	foreach ( $native_assertions['instructions_must_not_contain'] ?? array() as $forbidden_phrase ) {
+		$assert( ! str_contains( $instructions, strtolower( (string) $forbidden_phrase ) ), "Native package {$native_file} instructions contain forbidden text: {$forbidden_phrase}" );
+	}
 
 	// Maintenance must not strip accurate content (docs-agent#190): it keeps
 	// accurate text and concrete source-backed values, edits only what source

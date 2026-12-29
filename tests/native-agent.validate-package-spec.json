@@ -119,7 +119,25 @@
       "source_revision": "4468e0412df5a37c167bd83c24a0ad83ace08197",
       "required_tools": ["get_github_file", "workspace_read", "workspace_grep", "workspace_edit", "workspace_git_status", "workspace_git_diff"],
       "permitted_workspace_tools": ["workspace_show", "workspace_ls", "workspace_read", "workspace_grep", "workspace_write", "workspace_edit", "workspace_apply_patch", "workspace_git_status", "workspace_git_diff"],
-      "instructions_must_contain": ["non-technical product documentation", "maintenance pass", "work page by page", "product-facing evidence", "docs/user/", "consumer-declared writable paths", "no_changes", "required documentation write", "workspace_git_status", "workspace_git_diff"]
+      "instructions_must_contain": [
+        "non-technical product documentation",
+        "maintenance pass",
+        "Check the pages first",
+        "Collect the focused edits you know are needed",
+        "one workspace_edit call using its edits list",
+        "several files (up to 32 edits, applied all or nothing)",
+        "Use workspace_write to create a new page",
+        "while you still have turns left",
+        "if the run exhausts its turn budget, the changes are not applied",
+        "product-facing evidence",
+        "docs/user/",
+        "consumer-declared writable paths",
+        "no_changes",
+        "required documentation write",
+        "workspace_git_status",
+        "workspace_git_diff"
+      ],
+      "instructions_must_not_contain": ["never held back for a final batch"]
     },
     "skills-maintenance-agent.agent.json": {
       "package": "skills-agent",
