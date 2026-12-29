@@ -29,6 +29,9 @@ jobs:
           token: ${{ github.token }}
           persist-credentials: false
 
+      - name: Run docs claim checker tests
+        run: python3 -B -m unittest discover -s tests -p 'test_check_docs_claims.py'
+
       - name: Run package, link, and native importer tests
         run: |
           php tests/validate-docs-agent-packages.php

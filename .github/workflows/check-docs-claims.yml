@@ -1,0 +1,281 @@
+name: Check Docs Claims
+
+on:
+  workflow_call:
+    inputs:
+      pr:
+        description: Pull request number in the caller repository.
+        type: number
+        required: true
+      docs_paths:
+        description: Comma-separated repository-relative article files or directory prefixes.
+        type: string
+        required: true
+      product_name:
+        description: Optional product name used in the judging instructions.
+        type: string
+        default: ''
+      model:
+        description: OpenAI model ID for the claim check.
+        type: string
+        default: gpt-6.2-sol
+      facts_path:
+        description: Optional repository-relative file of live product facts at the PR base commit.
+        type: string
+        default: ''
+      evidence_exclude:
+        description: Comma-separated repository-relative files or directory prefixes excluded from evidence, in addition to docs_paths.
+        type: string
+        default: ''
+      runner_labels:
+        description: 'JSON array string of runner labels for every job, such as ["self-hosted","linux"] on GitHub Enterprise Server. Defaults to ["ubuntu-latest"].'
+        type: string
+        default: '["ubuntu-latest"]'
+    secrets:
+      OPENAI_API_KEY:
+        description: OpenAI credential used only for the claim check.
+        required: true
+    outputs:
+      ok:
+        description: String true only when the claim check passed; false otherwise.
+        value: ${{ jobs.check.outputs.ok == 'true' && 'true' || 'false' }}
+      title:
+        description: Short verdict or failure title.
+        value: ${{ jobs.check.outputs.title || 'No usable result' }}
+      head_sha:
+        description: PR head commit that was snapshotted, if available.
+        value: ${{ jobs.snapshot.outputs.head_sha }}
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  snapshot:
+    name: Snapshot pull request
+    runs-on: ${{ fromJSON(inputs.runner_labels) }}
+    timeout-minutes: 10
+    outputs:
+      head_sha: ${{ steps.fetch.outputs.head_sha }}
+      base_sha: ${{ steps.fetch.outputs.base_sha }}
+      artifact: ${{ steps.fetch.outputs.artifact }}
+    steps:
+      - name: Fetch pull request and all file pages
+        id: fetch
+        env:
+          INPUT_PR: ${{ inputs.pr }}
+          API_URL: ${{ github.api_url }}
+          REPOSITORY: ${{ github.repository }}
+          PR_READ_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import tempfile
+          import urllib.request
+
+          number = os.environ['INPUT_PR']
+          if not re.fullmatch(r'[1-9][0-9]*', number):
+              raise SystemExit('pr must be a positive integer')
+          url = f"{os.environ['API_URL']}/repos/{os.environ['REPOSITORY']}/pulls/{number}"
+
+          def get(suffix=''):
+              request = urllib.request.Request(url + suffix, headers={
+                  'Accept': 'application/vnd.github+json',
+                  'Authorization': 'Bearer ' + os.environ['PR_READ_TOKEN'],
+              })
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  return json.load(response)
+
+          before = get()
+          files = []
+          for page in range(1, 32):  # GitHub returns at most 3,000 files.
+              batch = get(f'/files?per_page=100&page={page}')
+              if not isinstance(batch, list) or len(batch) > 100:
+                  raise SystemExit('GitHub returned an invalid file page')
+              files.extend(batch)
+              if len(batch) < 100 or len(files) == 3000:
+                  break
+          after = get()
+          base, head = before['base']['sha'], before['head']['sha']
+          if not all(re.fullmatch(r'[0-9a-f]{40}', sha) for sha in (base, head)):
+              raise SystemExit('GitHub returned an invalid commit SHA')
+          if after['base']['sha'] != base or after['head']['sha'] != head:
+              raise SystemExit('The PR changed while fetching the snapshot')
+          if (before['number'] != int(number) or before['changed_files'] != len(files)
+                  or after['changed_files'] != len(files)
+                  or len({item['filename'] for item in files}) != len(files)):
+              raise SystemExit('GitHub did not return the complete PR file list')
+          directory = Path(tempfile.mkdtemp(prefix='docs-claims-snapshot-', dir=os.environ['RUNNER_TEMP']))
+          (directory / 'snapshot.json').write_text(json.dumps({
+              'number': int(number), 'sha': head, 'base_sha': base, 'files': files,
+          }), encoding='utf-8')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print(f'head_sha={head}\nbase_sha={base}\nartifact={directory.name}\npath={directory}', file=output)
+          PY
+
+      - name: Upload snapshot (GitHub.com)
+        if: ${{ github.server_url == 'https://github.com' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.fetch.outputs.artifact }}
+          path: ${{ steps.fetch.outputs.path }}/snapshot.json
+          if-no-files-found: error
+      - name: Upload snapshot (GHES)
+        if: ${{ github.server_url != 'https://github.com' }}
+        uses: actions/upload-artifact@c6a3b2bd78b3985e4b2f15397fec357f0fd808de # v3.2.2-node20
+        with:
+          name: ${{ steps.fetch.outputs.artifact }}
+          path: ${{ steps.fetch.outputs.path }}/snapshot.json
+          if-no-files-found: error
+
+  check:
+    name: Check claims against the PR base
+    needs: snapshot
+    if: ${{ !cancelled() }}
+    runs-on: ${{ fromJSON(inputs.runner_labels) }}
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    outputs:
+      ok: ${{ steps.confirm.outputs.ok }}
+      title: ${{ steps.report.outputs.title }}
+    steps:
+      - name: Prepare private working files
+        id: temp
+        run: |
+          set -euo pipefail
+          work_dir="$(mktemp -d "$RUNNER_TEMP/docs-claims.XXXXXXXX")"
+          printf 'path=%s\nartifact=docs-claim-verdicts-%s\n' "$work_dir" "${work_dir##*.}" >> "$GITHUB_OUTPUT"
+
+      - name: Download snapshot (GitHub.com)
+        if: ${{ needs.snapshot.result == 'success' && github.server_url == 'https://github.com' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.snapshot.outputs.artifact }}
+          path: ${{ steps.temp.outputs.path }}
+      - name: Download snapshot (GHES)
+        if: ${{ needs.snapshot.result == 'success' && github.server_url != 'https://github.com' }}
+        uses: actions/download-artifact@ad191675b41f6a5b46da9a048cb6893812da158b # v3.1.0-node20
+        with:
+          name: ${{ needs.snapshot.outputs.artifact }}
+          path: ${{ steps.temp.outputs.path }}
+
+      - name: Check out only the PR base commit
+        if: ${{ needs.snapshot.result == 'success' && needs.snapshot.outputs.base_sha != '' }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.snapshot.outputs.base_sha }}
+          persist-credentials: false
+          path: claim-check-base
+
+      - name: Fetch the pinned Docs Agent checker
+        if: ${{ needs.snapshot.result == 'success' }}
+        env:
+          WORK_DIR: ${{ steps.temp.outputs.path }}
+          # Like maintain-docs.yml's completion validator, pin the exact script
+          # bytes shipped with this workflow. Keep the implementation commit
+          # reachable and advance this pin whenever the checker script changes.
+          DOCS_AGENT_CLAIMS_REVISION: 65ccb43df2dab206cb1527868000716e3d2c181c
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$DOCS_AGENT_CLAIMS_REVISION" | grep -Eq '^[0-9a-f]{40}$'; then
+            printf 'DOCS_AGENT_CLAIMS_REVISION must be an immutable Docs Agent commit SHA.\n' >&2
+            exit 1
+          fi
+          curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-max-time 120 --max-time 30 \
+            "https://raw.githubusercontent.com/Automattic/docs-agent/$DOCS_AGENT_CLAIMS_REVISION/scripts/check-docs-claims.py" \
+            --output "$WORK_DIR/check-docs-claims.py"
+
+      - name: Check claims
+        id: model
+        if: ${{ needs.snapshot.result == 'success' }}
+        continue-on-error: true
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          WORK_DIR: ${{ steps.temp.outputs.path }}
+          INPUT_DOCS_PATHS: ${{ inputs.docs_paths }}
+          INPUT_PRODUCT_NAME: ${{ inputs.product_name }}
+          INPUT_MODEL: ${{ inputs.model }}
+          INPUT_FACTS_PATH: ${{ inputs.facts_path }}
+          INPUT_EVIDENCE_EXCLUDE: ${{ inputs.evidence_exclude }}
+        run: |
+          python3 -I "$WORK_DIR/check-docs-claims.py" "$WORK_DIR/snapshot.json" "$WORK_DIR/verdicts.json" \
+            --root "$GITHUB_WORKSPACE/claim-check-base" --docs-paths="$INPUT_DOCS_PATHS" \
+            --product-name="$INPUT_PRODUCT_NAME" --model="$INPUT_MODEL" \
+            --facts-path="$INPUT_FACTS_PATH" --evidence-exclude="$INPUT_EVIDENCE_EXCLUDE"
+
+      - name: Publish claim check verdict
+        id: report
+        if: ${{ always() && steps.temp.outcome == 'success' }}
+        env:
+          WORK_DIR: ${{ steps.temp.outputs.path }}
+          HEAD_SHA: ${{ needs.snapshot.outputs.head_sha }}
+          SNAPSHOT_STATUS: ${{ needs.snapshot.result }}
+          MODEL_STATUS: ${{ steps.model.outcome }}
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          path = Path(os.environ['WORK_DIR']) / 'verdicts.json'
+          sha = os.environ['HEAD_SHA']
+          title, reason = 'No usable result', 'The check stopped before giving a usable result.'
+          verdict = None
+          if os.environ['SNAPSHOT_STATUS'] != 'success':
+              title, reason = 'Snapshot unavailable', 'The PR snapshot could not be fetched or uploaded.'
+          elif os.environ['MODEL_STATUS'] == 'success':
+              try:
+                  result = json.loads(path.read_text(encoding='utf-8'))
+                  if sha and result['head_sha'] != sha:
+                      title, reason = 'Stale result', 'The report belongs to another PR head commit.'
+                  elif (sha and type(result['ok']) is bool and isinstance(result['title'], str)
+                        and result['title'] and result['title'].splitlines() == [result['title']]
+                        and all(isinstance(result[key], list) and all(isinstance(line, str) for line in result[key])
+                                for key in ('reasons', 'notes', 'verdicts'))
+                        and (not result['ok'] or (not result['reasons'] and result['result']['sha'] == sha
+                                                  and isinstance(result['result']['articles'], dict)))):
+                      verdict = result
+              except (OSError, ValueError, TypeError, KeyError):
+                  pass
+          if verdict is None:
+              verdict = dict(ok=False, title=title, head_sha=sha, reasons=[reason], notes=[], verdicts=[], result=None)
+              path.write_text(json.dumps(verdict, indent=2) + '\n', encoding='utf-8')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              label = 'Pass' if verdict['ok'] else 'Hold'
+              print(f"## Docs claim check: {label}\n\n{verdict['title']}\n\nHead: `{sha or 'unavailable'}`", file=summary)
+              for key in ('reasons', 'notes', 'verdicts'):
+                  if verdict[key]:
+                      print(f'\n### {key.capitalize()}\n', file=summary)
+                      for line in verdict[key][:30]:
+                          print(f'- {line}', file=summary)
+                      if len(verdict[key]) > 30:
+                          print('- See the verdict artifact for the full list.', file=summary)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print(f"ok={str(verdict['ok']).lower()}\ntitle={verdict['title']}", file=output)
+          PY
+
+      - name: Upload full verdicts (GitHub.com)
+        if: ${{ always() && steps.report.outcome == 'success' && github.server_url == 'https://github.com' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.temp.outputs.artifact }}
+          path: ${{ steps.temp.outputs.path }}/verdicts.json
+          if-no-files-found: error
+      - name: Upload full verdicts (GHES)
+        if: ${{ always() && steps.report.outcome == 'success' && github.server_url != 'https://github.com' }}
+        uses: actions/upload-artifact@c6a3b2bd78b3985e4b2f15397fec357f0fd808de # v3.2.2-node20
+        with:
+          name: ${{ steps.temp.outputs.artifact }}
+          path: ${{ steps.temp.outputs.path }}/verdicts.json
+          if-no-files-found: error
+
+      # Runs only when every earlier step succeeded, so a failed job never reports a pass.
+      - name: Confirm verdict
+        id: confirm
+        env:
+          VERDICT_OK: ${{ steps.report.outputs.ok }}
+        run: printf 'ok=%s\n' "$VERDICT_OK" >> "$GITHUB_OUTPUT"

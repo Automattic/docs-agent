@@ -348,6 +348,54 @@ All target-repository URLs come from the runner context: the recent source chang
 
 `maintain-docs.yml` forwards `runner_labels` and `egress_allowlist` unchanged to WP Codebox `run-agent-task.yml`, which declares both since v0.43.0. The WP Codebox `run-agent` job therefore runs on the same runner labels and egress allowlist as the `prepare` job. WP Codebox v0.43.0 also pins every `uses:` to a full commit SHA and uploads its task artifacts with `actions/upload-artifact` v3.2.2-node20 on GHES, where v4 is unsupported.
 
+## Optional Docs Claim Check
+
+Call `check-docs-claims.yml` separately from `maintain-docs.yml` to check factual claims in a docs PR. It snapshots the PR diff, then checks it against the PR's base commit. PR text is treated as data; PR code is never checked out or run. Use a checker model at least as strong as the model that wrote the articles.
+
+```yaml
+name: Check documentation claims
+on:
+  pull_request:
+    paths:
+      - 'help/**'
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  claims:
+    uses: Automattic/docs-agent/.github/workflows/check-docs-claims.yml@<full-commit-sha>
+    with:
+      pr: ${{ github.event.pull_request.number }}
+      docs_paths: help/
+      product_name: Example Product
+    secrets:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+```
+
+| Input | Meaning |
+| --- | --- |
+| `pr` | Required positive PR number in the caller repository. |
+| `docs_paths` | Required comma-separated repository-relative files or directory prefixes. Only matching changed files are checked. |
+| `product_name` | Optional product name for the judging instructions. |
+| `model` | OpenAI checker model ID. Defaults to `gpt-6.2-sol`. |
+| `facts_path` | Optional repository-relative file of live facts at the base commit. Live facts take precedence over source and the file must be eligible as evidence. |
+| `evidence_exclude` | Optional comma-separated repository-relative files or directory prefixes to exclude from evidence. `docs_paths` and files in `docs/` directories are already excluded. |
+| `runner_labels` | JSON array string of labels for both jobs. Defaults to `["ubuntu-latest"]`. |
+
+Like `maintain-docs.yml`, the workflow fetches its script from a full Docs Agent commit pin, not from the caller checkout. When updating the script, advance the workflow pin and keep the pinned implementation commit reachable in `Automattic/docs-agent` (including when merging or releasing the change).
+
+The workflow requires the `OPENAI_API_KEY` secret. The example runs live only when GitHub makes that secret available to the caller (for example, it is not available to ordinary `pull_request` runs from forks). On supported GHES runners, call a same-instance mirror at a full SHA and set `runner_labels`. The runner needs Python 3.9+, Git, curl, and access to the instance's API and artifact service, `raw.githubusercontent.com` for the pinned checker, and `api.openai.com`.
+
+| Output | Meaning |
+| --- | --- |
+| `ok` | String `true` only for a passed check; `false` for a hold, no matching articles, or an unusable result. |
+| `title` | Short verdict or failure title. |
+| `head_sha` | Checked PR head SHA from the snapshot, or empty if it could not be captured. |
+
+The job summary shows the verdict and the `docs-claim-verdicts-*` artifact contains the full report. A hold is a successful check run with `ok=false`, not permission to merge. **Merge policy belongs to the consumer.** If using the output to make a decision, require `needs.claims.outputs.ok == 'true'` and verify that `head_sha` still matches the current PR head. The checker does not merge, comment, create check runs, or enforce author or deletion policies.
+
 ## Review The Output PR
 
 Docs Agent opens a PR only when it changes files. Review it like any other generated change:
