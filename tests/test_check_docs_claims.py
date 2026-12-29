@@ -208,6 +208,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("persist-credentials: false", model_job)
         self.assertIn("$RUNNER_TEMP/docs-claims.", model_job)
 
+    def test_pass_output_needs_the_last_step(self):
+        self.assertIn("ok: ${{ steps.confirm.outputs.ok }}", WORKFLOW)
+        self.assertTrue(WORKFLOW.split("      - name: ")[-1].startswith("Confirm verdict\n        id: confirm\n        env:"))
+
     def test_workflow_holds_after_crash_missing_or_stale_result(self):
         # Run the actual inline report step without Actions or network access.
         code = workflow_python("report")

@@ -38,7 +38,7 @@ on:
     outputs:
       ok:
         description: String true only when the claim check passed; false otherwise.
-        value: ${{ jobs.check.result == 'success' && jobs.check.outputs.ok == 'true' && 'true' || 'false' }}
+        value: ${{ jobs.check.outputs.ok == 'true' && 'true' || 'false' }}
       title:
         description: Short verdict or failure title.
         value: ${{ jobs.check.outputs.title || 'No usable result' }}
@@ -140,7 +140,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      ok: ${{ steps.report.outputs.ok }}
+      ok: ${{ steps.confirm.outputs.ok }}
       title: ${{ steps.report.outputs.title }}
     steps:
       - name: Prepare private working files
@@ -178,7 +178,7 @@ jobs:
           # Like maintain-docs.yml's completion validator, pin the exact script
           # bytes shipped with this workflow. Keep the implementation commit
           # reachable and advance this pin whenever the checker script changes.
-          DOCS_AGENT_CLAIMS_REVISION: 416681db113c905172c23e640ee9d5c7d34b0d46
+          DOCS_AGENT_CLAIMS_REVISION: 65ccb43df2dab206cb1527868000716e3d2c181c
         run: |
           set -euo pipefail
           if ! printf '%s' "$DOCS_AGENT_CLAIMS_REVISION" | grep -Eq '^[0-9a-f]{40}$'; then
@@ -272,3 +272,10 @@ jobs:
           name: ${{ steps.temp.outputs.artifact }}
           path: ${{ steps.temp.outputs.path }}/verdicts.json
           if-no-files-found: error
+
+      # Runs only when every earlier step succeeded, so a failed job never reports a pass.
+      - name: Confirm verdict
+        id: confirm
+        env:
+          VERDICT_OK: ${{ steps.report.outputs.ok }}
+        run: printf 'ok=%s\n' "$VERDICT_OK" >> "$GITHUB_OUTPUT"
